@@ -24,6 +24,8 @@ const ZR_PID = ZR_LIVE . '/zfsrewrite.pid';
 const ZR_PROGRESS = ZR_LIVE . '/launch.err';
 const ZR_STOP = '/tmp/zfs.rewrite.stop';
 const ZR_RUN = ZR_LIVE . '/run.json';
+const ZR_POOL_CACHE = '/tmp/zfs.rewrite-pool-free.json';
+const ZR_POOL_CACHE_SECONDS = 30;
 
 function zr_array_started(): bool
 {
@@ -854,27 +856,58 @@ function zr_pool_snapshot(string $pool): ?array
     return ['free' => $free, 'allocated' => $allocated, 'size' => $size, 'frag' => $frag, 'health' => $health];
 }
 
+function zr_saved_pool_snapshot(string $pool): ?array
+{
+    if (!is_file(ZR_POOL_CACHE)) {
+        return null;
+    }
+    $saved = json_decode((string)file_get_contents(ZR_POOL_CACHE), true);
+    if (!is_array($saved) || ($saved['pool'] ?? '') !== $pool || !isset($saved['bytes'], $saved['at'])) {
+        return null;
+    }
+    if (!array_key_exists('frag', $saved) || !array_key_exists('health', $saved) || !array_key_exists('allocated', $saved) || !array_key_exists('size', $saved)) {
+        return null;
+    }
+    if ((time() - (int)$saved['at']) >= ZR_POOL_CACHE_SECONDS) {
+        return null;
+    }
+    return [
+        'free' => (int)$saved['bytes'],
+        'allocated' => is_numeric($saved['allocated']) ? (int)$saved['allocated'] : null,
+        'size' => is_numeric($saved['size']) ? (int)$saved['size'] : null,
+        'frag' => is_numeric($saved['frag']) ? (int)$saved['frag'] : null,
+        'health' => is_string($saved['health']) ? $saved['health'] : null,
+    ];
+}
+
 function zr_current_pool_snapshot(string $pool): ?array
 {
-    $cache = '/tmp/zfs.rewrite-pool-free.json';
-    $now = time();
-    if (is_file($cache)) {
-        $saved = json_decode((string)file_get_contents($cache), true);
-        if (is_array($saved) && ($saved['pool'] ?? '') === $pool && isset($saved['bytes'], $saved['at']) && array_key_exists('frag', $saved) && array_key_exists('health', $saved) && array_key_exists('allocated', $saved) && array_key_exists('size', $saved) && ($now - (int)$saved['at']) < 10) {
-            return [
-                'free' => (int)$saved['bytes'],
-                'allocated' => is_numeric($saved['allocated']) ? (int)$saved['allocated'] : null,
-                'size' => is_numeric($saved['size']) ? (int)$saved['size'] : null,
-                'frag' => is_numeric($saved['frag']) ? (int)$saved['frag'] : null,
-                'health' => is_string($saved['health']) ? $saved['health'] : null,
-            ];
-        }
+    $saved = zr_saved_pool_snapshot($pool);
+    if ($saved !== null) {
+        return $saved;
     }
     $snap = zr_pool_snapshot($pool);
     if ($snap === null) {
         return null;
     }
-    file_put_contents($cache, json_encode(['pool' => $pool, 'bytes' => $snap['free'], 'allocated' => $snap['allocated'] ?? null, 'size' => $snap['size'] ?? null, 'frag' => $snap['frag'], 'health' => $snap['health'] ?? null, 'at' => $now]));
+    $saved = zr_saved_pool_snapshot($pool);
+    if ($saved !== null) {
+        return $saved;
+    }
+    $payload = json_encode(['pool' => $pool, 'bytes' => $snap['free'], 'allocated' => $snap['allocated'] ?? null, 'size' => $snap['size'] ?? null, 'frag' => $snap['frag'], 'health' => $snap['health'] ?? null, 'at' => time()]);
+    if ($payload === false) {
+        return $snap;
+    }
+    $tmp = ZR_POOL_CACHE . '.' . getmypid();
+    if (file_put_contents($tmp, $payload) === false) {
+        return $snap;
+    }
+    $saved = zr_saved_pool_snapshot($pool);
+    if ($saved !== null) {
+        @unlink($tmp);
+        return $saved;
+    }
+    rename($tmp, ZR_POOL_CACHE);
     return $snap;
 }
 
