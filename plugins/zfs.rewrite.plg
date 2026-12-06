@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
-<!ENTITY version   "2026.12.06a">
-<!ENTITY md5       "7086a6af737da8e1df0f3fa375d27b89">
+<!ENTITY version   "2026.12.06b">
+<!ENTITY md5       "0cc952260562a65fcf9a8b50882854ee">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -11,6 +11,9 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="6.12.0">
 <CHANGES>
+###2026.12.06b
+- One background script publishes the page status. Each open tab listens.
+
 ###2026.12.06a
 - Keep the saved pool numbers for 30 seconds so another open tab can reuse them.
 

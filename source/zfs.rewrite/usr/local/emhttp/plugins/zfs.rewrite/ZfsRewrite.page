@@ -121,6 +121,9 @@ $zfsMissing = zr_zfs_bin() === null;
 <script>
 var zrURL = '/plugins/zfs.rewrite/scripts/control.php';
 var zrStatusURL = '/plugins/zfs.rewrite/scripts/status.php';
+var zrPublishURL = '/plugins/zfs.rewrite/scripts/publish-start.php';
+var zrFeed = null;
+var zrFeedTimer = null;
 var zrPhase = '';
 var zrMarkerRoot = '';
 var zrClearedRoot = '';
@@ -469,6 +472,40 @@ function zrRefresh() {
   $.getJSON(zrStatusURL, root ? {root: root} : {}).done(zrApply);
 }
 
+function zrFeedArm() {
+  if (zrFeedTimer) clearTimeout(zrFeedTimer);
+  zrFeedTimer = setTimeout(zrFeedStart, 45000);
+}
+
+function zrFeedStart() {
+  zrFeedArm();
+  $.ajax({url: zrPublishURL, type: 'POST', dataType: 'json', data: {csrf_token: csrf_token}});
+}
+
+function zrFeedListen() {
+  zrFeed = new NchanSubscriber('/sub/zfsrewrite', {subscriber:'websocket'});
+  zrFeed.on('message', function(data) {
+    zrFeedArm();
+    var parsed = data;
+    if (typeof data === 'string') {
+      try {
+        parsed = JSON.parse(data);
+      } catch (e) {
+        return;
+      }
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+    var selected = zrRootValue();
+    var cfgRoot = parsed.cfg_root || '';
+    if (selected && cfgRoot && selected !== cfgRoot && !$('#zr-root').prop('disabled')) {
+      zrRefresh();
+      return;
+    }
+    zrApply(parsed);
+  });
+  zrFeed.start();
+}
+
 $(function() {
   $('#zr-form').on('submit', function(event) { event.preventDefault(); });
   $('#zr-root, #zr-custom-root').on('change', zrRootChanged);
@@ -480,7 +517,7 @@ $(function() {
   zrRootHold = zrCaptureRoot();
   zrRootChanged();
   zrMinChanged();
-  zrRefresh();
-  setInterval(zrRefresh, 30000);
+  zrFeedListen();
+  zrFeedStart();
 });
 </script>

@@ -26,6 +26,9 @@ const ZR_STOP = '/tmp/zfs.rewrite.stop';
 const ZR_RUN = ZR_LIVE . '/run.json';
 const ZR_POOL_CACHE = '/tmp/zfs.rewrite-pool-free.json';
 const ZR_POOL_CACHE_SECONDS = 30;
+const ZR_PUBLISH_PID = '/var/run/zfs.rewrite-publish.pid';
+const ZR_PUBLISH_SCRIPT = ZR_PLUGIN_ROOT . '/scripts/zfs-rewrite-publish.php';
+const ZR_PUBLISH_CHANNEL = 'zfsrewrite';
 
 function zr_array_started(): bool
 {
@@ -252,6 +255,70 @@ function zr_is_ours(int $pid): bool
     $cmd = (string)@file_get_contents('/proc/' . $pid . '/cmdline');
     $cmd = str_replace("\0", ' ', $cmd);
     return str_contains($cmd, 'zfs-rewrite.php') || str_contains($cmd, 'zfs.rewrite/scripts/start.sh');
+}
+
+function zr_publish_pid_read(): int
+{
+    $raw = @file_get_contents(ZR_PUBLISH_PID);
+    if (!is_string($raw)) {
+        return 0;
+    }
+    return (int)trim($raw);
+}
+
+function zr_publish_write_pid(int $pid): void
+{
+    $tmp = ZR_PUBLISH_PID . '.' . $pid;
+    if (file_put_contents($tmp, (string)$pid) === false) {
+        return;
+    }
+    rename($tmp, ZR_PUBLISH_PID);
+}
+
+function zr_publish_is_pid(int $pid): bool
+{
+    if ($pid <= 1 || !@is_dir('/proc/' . $pid)) {
+        return false;
+    }
+    $cmd = str_replace("\0", ' ', (string)@file_get_contents('/proc/' . $pid . '/cmdline'));
+    return str_contains($cmd, 'zfs-rewrite-publish.php');
+}
+
+function zr_publish_running(): bool
+{
+    return zr_publish_is_pid(zr_publish_pid_read());
+}
+
+function zr_publish_claim(): bool
+{
+    $mine = getmypid();
+    $saved = zr_publish_pid_read();
+    if ($saved === $mine) {
+        return true;
+    }
+    if ($saved > 1) {
+        return false;
+    }
+    zr_publish_write_pid($mine);
+    return true;
+}
+
+function zr_publish_release(): void
+{
+    if (zr_publish_pid_read() === getmypid()) {
+        @unlink(ZR_PUBLISH_PID);
+    }
+}
+
+function zr_publish_start(): array
+{
+    if (zr_publish_running()) {
+        return ['ok' => true, 'running' => true];
+    }
+    $php = is_executable('/usr/bin/php') ? '/usr/bin/php' : 'php';
+    $cmd = 'setsid nohup ' . escapeshellarg($php) . ' ' . escapeshellarg(ZR_PUBLISH_SCRIPT) . ' >/dev/null 2>&1 </dev/null &';
+    shell_exec($cmd);
+    return ['ok' => true, 'running' => false];
 }
 
 function zr_progress_names(): array
@@ -1272,6 +1339,7 @@ function zr_status(string $requestedRoot = ''): array
         'live' => $live,
         'zfs' => zr_zfs_bin() !== null,
         'pool' => $poolName,
+        'cfg_root' => (string)(zr_read_cfg()['root'] ?? ''),
         'run_pool' => $runPool,
         'pool_health' => $poolHealth,
         'degraded' => $poolHealth === 'DEGRADED',
