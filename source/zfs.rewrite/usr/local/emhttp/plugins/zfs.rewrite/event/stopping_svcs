@@ -1,0 +1,11 @@
+#!/bin/bash
+
+##################################
+#                                #
+# ZFS Rewrite                    #
+# Copyright 2026 Andrew Zawadzki #
+#                                #
+# Licenced under GPLv2           #
+#                                #
+##################################
+php /usr/local/emhttp/plugins/zfs.rewrite/scripts/control.php --array-stop

@@ -1,0 +1,486 @@
+Menu="UNRAID-OS"
+Title="ZFS Rewrite"
+Icon="refresh"
+---
+<?php
+
+##################################
+#                                #
+# ZFS Rewrite                    #
+# Copyright 2026 Andrew Zawadzki #
+#                                #
+# Licenced under GPLv2           #
+#                                #
+##################################
+require_once '/usr/local/emhttp/plugins/zfs.rewrite/include/common.php';
+
+$cfg = zr_read_cfg();
+$mounts = zr_mountpoints();
+$mountPaths = array_column($mounts, 'mountpoint');
+$rootKnown = in_array($cfg['root'], $mountPaths, true);
+$minPresets = ['auto', '0', '512K', '1M', '2M', '4M', '8M', '1G', '2G'];
+$minKnown = in_array($cfg['min_size'], $minPresets, true);
+$rootWarning = zr_root_warning($cfg['root']);
+$zfsMissing = zr_zfs_bin() === null;
+?>
+<link type="text/css" rel="stylesheet" href="<?autov('/plugins/zfs.rewrite/styles/zfs.rewrite.css')?>">
+
+<div id="title" class="nocontrol">_(Status)_</div>
+<div id="zr-degraded"></div>
+<div id="zr-status">
+  <div id="zr-status-top">
+    <div id="zr-status-line">_(Loading status)_…</div>
+    <a id="zr-pool-link" class="zr-btn zr-off" href="#"><?=_('Pool Information')?></a>
+    <div id="zr-status-count"></div>
+  </div>
+  <div id="zr-status-detail"></div>
+  <div id="zr-bar" class="usage-bar"><span id="zr-bar-fill" class="greenbar"></span></div>
+  <div id="zr-started">
+    <div class="zr-fact" id="zr-fact-started"><span class="zr-fact-label">_(Started)_</span><span class="zr-fact-value"></span></div>
+    <div class="zr-fact" id="zr-fact-elapsed"><span class="zr-fact-label">_(Elapsed)_</span><span class="zr-fact-value"></span></div>
+    <div class="zr-fact" id="zr-fact-finish"><span class="zr-fact-label">_(Estimated finish)_</span><span class="zr-fact-value"></span></div>
+  </div>
+</div>
+<div id="zr-report">
+  <div class="zr-stats">
+    <div class="zr-stat"><span class="zr-stat-label">Starting Pool Allocation</span><span class="zr-stat-value"></span></div>
+    <div class="zr-stat"><span class="zr-stat-label">Current Pool Allocation</span><span class="zr-stat-value"></span></div>
+    <div class="zr-stat"><span class="zr-stat-label">Difference</span><span class="zr-stat-value"></span></div>
+  </div>
+  <div class="zr-stats">
+    <div class="zr-stat"><span class="zr-stat-label">Files done</span><span class="zr-stat-value"></span></div>
+    <div class="zr-stat"><span class="zr-stat-label">Files remaining</span><span class="zr-stat-value"></span></div>
+    <div class="zr-stat"><span class="zr-stat-label">Bytes done</span><span class="zr-stat-value"></span></div>
+    <div class="zr-stat"><span class="zr-stat-label">Bytes remaining</span><span class="zr-stat-value"></span></div>
+  </div>
+  <div class="zr-stats">
+    <div class="zr-stat zr-stat-wide"><span class="zr-stat-label">Current file</span><div class="zr-stat-file"><span class="zr-stat-value"></span></div></div>
+  </div>
+</div>
+<div id="zr-current"></div>
+<div id="zr-error"></div>
+<div id="zr-warn"><?=htmlspecialchars($rootWarning, ENT_QUOTES, 'UTF-8')?></div>
+<?php if ($zfsMissing): ?>
+<div id="zr-zfs-missing">_(zfs was not found. Install ZFS before starting a run.)_</div>
+<?php endif; ?>
+<div id="zr-actions">
+  <input type="button" class="zr-btn" id="zr-start" value="_(Start)_">
+  <input type="button" class="zr-btn" id="zr-reset" value="_(Start over)_" disabled>
+  <input type="button" class="zr-btn" id="zr-stop" value="_(Stop)_">
+</div>
+
+<form id="zr-form">
+<div class="zr-option">
+	<label class="zr-option-label" for="zr-root">_(Root path)_</label>
+	<select class="zr-control" id="zr-root" name="root">
+	<?php foreach ($mounts as $row): ?>
+	<option value="<?=htmlspecialchars($row['mountpoint'], ENT_QUOTES, 'UTF-8')?>"<?=$rootKnown && $cfg['root'] === $row['mountpoint'] ? ' selected' : ''?>><?=htmlspecialchars($row['dataset'] . '  ' . $row['mountpoint'], ENT_QUOTES, 'UTF-8')?></option>
+	<?php endforeach; ?>
+	<option value="__custom__"<?=$rootKnown ? '' : ' selected'?>><?=_('Custom path')?></option>
+	</select>
+	<input class="zr-control<?=$rootKnown ? ' zr-off' : ''?>" type="text" id="zr-custom-root" name="root_custom" value="<?=htmlspecialchars($rootKnown ? '' : $cfg['root'], ENT_QUOTES, 'UTF-8')?>" placeholder="/mnt/storage">
+	<p class="zr-note"><?=_('Walk this directory. Pick the ZFS dataset mount. /mnt/user and /mnt/disk are the wrong path for zfs rewrite.')?></p>
+</div>
+<div class="zr-option">
+	<label class="zr-option-label" for="zr-min">_(Minimum size)_</label>
+	<select class="zr-control" id="zr-min" name="min_size">
+	<?php foreach ($minPresets as $preset): ?>
+	<option value="<?=$preset?>"<?=$minKnown && $cfg['min_size'] === $preset ? ' selected' : ''?>><?=$preset === 'auto' ? _('auto') : $preset?></option>
+	<?php endforeach; ?>
+	<option value="custom"<?=$minKnown ? '' : ' selected'?>><?=_('Custom')?></option>
+	</select>
+	<input class="zr-control<?=$minKnown ? ' zr-off' : ''?>" type="text" id="zr-custom-size" name="min_size_custom" value="<?=htmlspecialchars($minKnown ? '' : $cfg['min_size'], ENT_QUOTES, 'UTF-8')?>" placeholder="1536K">
+	<p class="zr-note"><?=_('auto uses recordsize × data drives × 1.5 on raidz, and recordsize × 1.5 otherwise. Each file is compared with its own dataset. You can also pass a size such as 512K, 1M, or 2G.')?></p>
+</div>
+<div class="zr-option">
+	<label class="zr-option-label" for="zr-sleep">_(Sleep between files (ms))_</label>
+	<input class="zr-control" type="number" id="zr-sleep" name="sleep_ms" min="0" max="3600000" step="1" value="<?=htmlspecialchars($cfg['sleep_ms'], ENT_QUOTES, 'UTF-8')?>">
+	<p class="zr-note"><?=_('Wait this many milliseconds after a rewrite returns, before the next file. Use 0 for no wait.')?></p>
+</div>
+<div class="zr-option">
+	<label class="zr-option-label" for="zr-physical">_(Physical rewrite)_</label>
+	<select class="zr-control" id="zr-physical" name="physical">
+	<?=mk_option($cfg['physical'], 'yes', _('Yes'))?>
+	<?=mk_option($cfg['physical'], 'no', _('No'))?>
+	</select>
+	<p class="zr-note"><?=_('On keeps the original date on each block. The next backup then skips the file. Off makes the backup copy the rewritten file. Use off after a compression change if the backup should get the new copy.')?></p>
+</div>
+<div class="zr-option">
+	<label class="zr-option-label" for="zr-resume">_(Resume when the array starts)_</label>
+	<select class="zr-control" id="zr-resume" name="auto_resume">
+	<?=mk_option($cfg['auto_resume'], 'no', _('No'))?>
+	<?=mk_option($cfg['auto_resume'], 'yes', _('Yes'))?>
+	</select>
+	<p class="zr-note"><?=_('After the array starts, continue an unfinished live run from the saved marker. A run you stopped on this page stays stopped. A finished run stays finished.')?></p>
+</div>
+<div class="zr-option-actions">
+	<input type="button" class="zr-btn" id="zr-save" value="_(Save)_">
+</div>
+</form>
+
+<script>
+var zrURL = '/plugins/zfs.rewrite/scripts/control.php';
+var zrStatusURL = '/plugins/zfs.rewrite/scripts/status.php';
+var zrPhase = '';
+var zrMarkerRoot = '';
+var zrClearedRoot = '';
+var zrRootHold = null;
+var zrRootQuiet = false;
+
+function zrCaptureRoot() {
+  return {
+    select: $('#zr-root').val(),
+    custom: $('#zr-custom-root').val()
+  };
+}
+
+function zrResolveRoot(hold) {
+  if (!hold) return '';
+  if (hold.select === '__custom__') return $.trim(hold.custom || '');
+  return hold.select;
+}
+
+function zrShowRoot() {
+  $('#zr-custom-root').toggleClass('zr-off', $('#zr-root').val() !== '__custom__');
+  zrWarn();
+}
+
+function zrApplyRoot(hold) {
+  if (!hold) return;
+  zrRootQuiet = true;
+  $('#zr-root').val(hold.select);
+  $('#zr-custom-root').val(hold.custom);
+  zrShowRoot();
+  zrRootQuiet = false;
+}
+
+function zrNeedsPathConfirm() {
+  var next = zrRootValue();
+  return (zrPhase === 'paused' || zrPhase === 'stopped') && zrMarkerRoot !== '' && next !== '' && next !== zrMarkerRoot && next !== zrClearedRoot;
+}
+
+function zrAbandon(done) {
+  $.ajax({
+    url: zrURL,
+    type: 'POST',
+    dataType: 'json',
+    data: {csrf_token: csrf_token, action: 'abandon'}
+  }).done(function(data) {
+    if (!data.ok) {
+      zrFail(data);
+      zrApplyRoot(zrRootHold);
+      zrClearedRoot = '';
+      return;
+    }
+    zrPhase = 'idle';
+    zrMarkerRoot = '';
+    zrRefresh();
+    if (done) done();
+  }).fail(function() {
+    zrFail({});
+    zrApplyRoot(zrRootHold);
+    zrClearedRoot = '';
+  });
+}
+
+function zrConfirmPath(done) {
+  if (!zrNeedsPathConfirm()) {
+    done();
+    return;
+  }
+  swal({
+    title:"<?=_('Change the path?')?>",
+    text:"<?=_('All progress will be stopped.')?>",
+    type:'warning',
+    showCancelButton:true,
+    confirmButtonText:"<?=_('Change path')?>",
+    cancelButtonText:"<?=_('Cancel')?>"
+  }, function(isConfirm) {
+    if (!isConfirm) return;
+    zrClearedRoot = zrRootValue();
+    zrRootHold = zrCaptureRoot();
+    zrAbandon(done);
+  });
+}
+
+function zrRootChanged() {
+  zrShowRoot();
+  if (zrRootQuiet) return;
+  if (!zrNeedsPathConfirm()) {
+    zrRootHold = zrCaptureRoot();
+    zrRefresh();
+    return;
+  }
+  var proposed = zrCaptureRoot();
+  swal({
+    title:"<?=_('Change the path?')?>",
+    text:"<?=_('All progress will be stopped.')?>",
+    type:'warning',
+    showCancelButton:true,
+    confirmButtonText:"<?=_('Change path')?>",
+    cancelButtonText:"<?=_('Cancel')?>"
+  }, function(isConfirm) {
+    if (!isConfirm) {
+      zrApplyRoot(zrRootHold);
+      return;
+    }
+    zrRootHold = proposed;
+    zrClearedRoot = zrRootValue();
+    zrAbandon();
+  });
+}
+
+function zrMinChanged() {
+  $('#zr-custom-size').toggleClass('zr-off', $('#zr-min').val() !== 'custom');
+}
+
+function zrRootValue() {
+  if ($('#zr-root').val() === '__custom__') return $.trim($('#zr-custom-root').val());
+  return $('#zr-root').val();
+}
+
+function zrWarn() {
+  var root = zrRootValue();
+  var warn = '';
+  if (root === '/mnt/user' || root.indexOf('/mnt/user/') === 0) {
+    warn = "<?=_('This path is a user share. zfs rewrite needs the dataset mount, such as /mnt/storage, not /mnt/user.')?>";
+  } else if (/^\/mnt\/disk[0-9]+(\/|$)/.test(root)) {
+    warn = "<?=_('This path is an array disk mount. zfs rewrite needs the dataset mount, not /mnt/disk.')?>";
+  }
+  $('#zr-warn').text(warn);
+}
+
+function zrFields(reset) {
+  var data = {
+    csrf_token: csrf_token,
+    root: $('#zr-root').val(),
+    root_custom: $.trim($('#zr-custom-root').val()),
+    min_size: $('#zr-min').val(),
+    min_size_custom: $.trim($('#zr-custom-size').val()),
+    sleep_ms: $('#zr-sleep').val(),
+    physical: $('#zr-physical').val(),
+    auto_resume: $('#zr-resume').val()
+  };
+  if (reset) data.reset = 'yes';
+  return data;
+}
+
+function zrPost(action, reset) {
+  var data = zrFields(reset);
+  data.action = action;
+  return $.ajax({url: zrURL, type: 'POST', dataType: 'json', data: data});
+}
+
+function zrFail(data) {
+  var text = (data && data.error) ? data.error : "<?=_('The request failed.')?>";
+  swal({title:"<?=_('ZFS Rewrite')?>", text:text, type:'error', html:false});
+}
+
+function zrSave() {
+  zrConfirmPath(function() {
+    zrPost('save', false).done(function(data) {
+      if (!data.ok) { zrFail(data); return; }
+      if (data.warning) $('#zr-warn').text(data.warning);
+      swal({title:"<?=_('Saved')?>", text:"<?=_('Settings saved.')?>", type:'success', timer:1400, showConfirmButton:false});
+    }).fail(function() { zrFail({}); });
+  });
+}
+
+function zrStart(reset) {
+  zrConfirmPath(function() {
+    $('#zr-start, #zr-reset').prop('disabled', true);
+    zrPost('start', reset).done(function(data) {
+      if (!data.ok) zrFail(data);
+      if (data.warning) $('#zr-warn').text(data.warning);
+      zrRefresh();
+    }).fail(function() { zrFail({}); zrRefresh(); });
+  });
+}
+
+function zrConfirmReset() {
+  swal({
+    title:"<?=_('Start over?')?>",
+    text:"<?=_('This deletes the saved progress marker and scans the tree again.')?>",
+    type:'warning',
+    showCancelButton:true,
+    confirmButtonText:"<?=_('Start over')?>",
+    cancelButtonText:"<?=_('Cancel')?>"
+  }, function(isConfirm) {
+    if (!isConfirm) return;
+    zrStart(true);
+  });
+}
+
+function zrConfirmStop() {
+  swal({
+    title:"<?=_('Stop after this file?')?>",
+    text:"<?=_('The file being rewritten will finish. The run then exits before the next file. The current zfs rewrite command is not killed.')?>",
+    type:'warning',
+    showCancelButton:true,
+    confirmButtonText:"<?=_('Stop')?>",
+    cancelButtonText:"<?=_('Cancel')?>"
+  }, function(isConfirm) {
+    if (!isConfirm) return;
+    zrPost('stop', false).done(function(data) {
+      if (!data.ok) zrFail(data);
+      zrRefresh();
+    }).fail(function() { zrFail({}); });
+  });
+}
+
+function zrNum(n) {
+  return (n || 0).toLocaleString();
+}
+
+function zrPaintStats($node, data) {
+  $node.empty();
+  var stats = data.stats || [];
+  if (!stats.length) {
+    var lines = data.free_lines || [];
+    if (!lines.length && data.free_line) lines = String(data.free_line).split('\n');
+    if (!lines.length) return;
+    var $fallback = $('<div>', {'class': 'zr-stats'});
+    $.each(lines, function(_, text) {
+      if (!text) return;
+      $fallback.append($('<div>', {'class': 'zr-stat zr-stat-wide', text: text}));
+    });
+    $node.append($fallback);
+    return;
+  }
+  var groups = [];
+  var seen = {};
+  $.each(stats, function(_, stat) {
+    var name = stat.group || 'work';
+    if (!seen[name]) {
+      seen[name] = $('<div>', {'class': 'zr-stats'});
+      groups.push(seen[name]);
+    }
+    var $cell = $('<div>', {'class': 'zr-stat' + (stat.wide ? ' zr-stat-wide' : '')});
+    $cell.append($('<span>', {'class': 'zr-stat-label', text: stat.label || ''}));
+    var $value = $('<span>', {'class': 'zr-stat-value', text: stat.value || ''});
+    if (stat.value && String(stat.value).indexOf('\n') !== -1) $value.addClass('zr-stat-lines');
+    if (stat.wide) {
+      var $row = $('<div>', {'class': 'zr-stat-file'}).append($value);
+      if (stat.extra) $row.append($('<span>', {'class': 'zr-stat-extra', text: stat.extra}));
+      $cell.append($row);
+    } else {
+      $cell.append($value);
+    }
+    seen[name].append($cell);
+  });
+  $.each(groups, function(_, group) { $node.append(group); });
+}
+
+function zrEta(seconds) {
+  if (seconds === null || seconds === undefined) return '';
+  var s = Math.max(0, seconds|0);
+  var d = Math.floor(s / 86400); s = s % 86400;
+  var h = Math.floor(s / 3600); s = s % 3600;
+  var m = Math.floor(s / 60);
+  if (d) return d + 'd ' + h + 'h';
+  if (h) return h + 'h ' + m + 'm';
+  if (m) return m + 'm';
+  return (seconds|0) + 's';
+}
+
+function zrPoolLink(pool) {
+  var $link = $('#zr-pool-link');
+  if (!/^[A-Za-z0-9_.:-]+$/.test(pool || '')) {
+    $link.attr('href', '#').addClass('zr-off');
+    return;
+  }
+  $link.attr('href', '/Device?name=' + encodeURIComponent(pool) + '#poolsummary').removeClass('zr-off');
+}
+
+function zrApply(data) {
+  var phase = data.phase || 'idle';
+  var counts = data.total ? (zrNum(data.next_index) + ' / ' + zrNum(data.total)) : '';
+  var pct = (data.percent || 0) + '%';
+  var line = '';
+  var detail = '';
+  if (phase === 'offline') {
+    line = "<?=_('Offline')?>";
+    detail = "<?=_('The array is stopped. The progress marker is on the array and shows up after the array starts.')?>";
+  } else if (phase === 'scanning') {
+    line = "<?=_('Scanning')?>";
+  } else if (phase === 'stopping') {
+    line = "<?=_('Stopping')?>";
+    detail = "<?=_('After the current file.')?>";
+  } else if (phase === 'running') {
+    line = "<?=_('Running')?>";
+  } else if (phase === 'finished') {
+    line = "<?=_('Finished')?>";
+    if (data.failed) detail = zrNum(data.failed) + " <?=_('failed.')?>";
+  } else if (phase === 'stopped') {
+    line = "<?=_('Stopped')?>";
+    detail = "<?=_('It stays stopped until you start it.')?>";
+  } else if (phase === 'paused') {
+    line = "<?=_('Paused')?>";
+  } else {
+    line = "<?=_('Idle')?>";
+  }
+  var eta = zrEta(data.eta_seconds);
+  if (eta) detail = (detail ? detail + ' ' : '') + "<?=_('About')?> " + eta + ' ' + "<?=_('left.')?>";
+  $('#zr-status-line').text(line);
+  zrPoolLink(data.run_pool || data.pool || '');
+  $('#zr-status-count').text(counts ? (counts + ' · ' + pct) : '');
+  $('#zr-status-detail').text(detail);
+  function zrFact(id, value) {
+    var $fact = $('#' + id);
+    $fact.toggleClass('zr-empty', !value);
+    $fact.find('.zr-fact-value').text(value || '');
+  }
+  zrFact('zr-fact-started', data.started || '');
+  zrFact('zr-fact-elapsed', data.elapsed || '');
+  zrFact('zr-fact-finish', data.finish || '');
+  $('#zr-started').toggleClass('zr-empty', !(data.started || data.elapsed || data.finish));
+  var width = Math.max(0, Math.min(100, data.percent || 0));
+  $('#zr-bar-fill').css('width', width + '%').empty();
+  zrPaintStats($('#zr-report'), data);
+  $('#zr-current').text((data.stats && data.stats.length) ? '' : (data.last_path && phase !== 'scanning' ? ("<?=_('Last completed')?>: " + data.last_path) : ''));
+  var err = '';
+  if (data.last_error && data.last_error.path) {
+    err = "<?=_('Last error')?>: " + data.last_error.path + ' (exit ' + data.last_error.exit_code + ')';
+  }
+  $('#zr-error').text(err);
+  var $banner = $('#zr-degraded');
+  if (data.degraded && data.pool) {
+    $banner.addClass('zr-show').text("<?=_('Pool')?> " + data.pool + " <?=_('is degraded. A rewrite will not start until the pool is online.')?>");
+  } else {
+    $banner.removeClass('zr-show').empty();
+  }
+
+  var running = !!data.running;
+  zrPhase = phase;
+  zrMarkerRoot = (data.root || (data.live && data.live.root) || '');
+  var offline = phase === 'offline';
+  var unfinished = data.live && data.live.unfinished;
+  var degraded = !!data.degraded;
+  $('#zr-start').prop('disabled', running || offline || degraded);
+  $('#zr-reset').prop('disabled', running || offline || degraded || !(data.total > 0));
+  $('#zr-stop').prop('disabled', !running || phase === 'stopping');
+  $('#zr-start').val(unfinished ? "<?=_('Resume')?>" : "<?=_('Start')?>");
+  $('#zr-stop').val(phase === 'stopping' ? "<?=_('Stopping after this file')?>" : "<?=_('Stop')?>");
+  $('#zr-root, #zr-custom-root, #zr-min, #zr-custom-size, #zr-sleep, #zr-physical, #zr-resume, #zr-save').prop('disabled', running);
+}
+
+function zrRefresh() {
+  var root = zrRootValue();
+  $.getJSON(zrStatusURL, root ? {root: root} : {}).done(zrApply);
+}
+
+$(function() {
+  $('#zr-form').on('submit', function(event) { event.preventDefault(); });
+  $('#zr-root, #zr-custom-root').on('change', zrRootChanged);
+  $('#zr-min').on('change', zrMinChanged);
+  $('#zr-start').on('click', function() { zrStart(false); });
+  $('#zr-reset').on('click', zrConfirmReset);
+  $('#zr-stop').on('click', zrConfirmStop);
+  $('#zr-save').on('click', zrSave);
+  zrRootHold = zrCaptureRoot();
+  zrRootChanged();
+  zrMinChanged();
+  zrRefresh();
+  setInterval(zrRefresh, 30000);
+});
+</script>

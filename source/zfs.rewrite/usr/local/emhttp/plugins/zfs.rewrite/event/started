@@ -1,0 +1,17 @@
+#!/bin/bash
+
+##################################
+#                                #
+# ZFS Rewrite                    #
+# Copyright 2026 Andrew Zawadzki #
+#                                #
+# Licenced under GPLv2           #
+#                                #
+##################################
+PHP=/usr/bin/php
+if [[ ! -x "$PHP" ]]; then
+  PHP=php
+fi
+# Array start has finished. Resume if the earlier disks_mounted attempt is not already waiting.
+setsid nohup "$PHP" /usr/local/emhttp/plugins/zfs.rewrite/scripts/resume.php >/dev/null 2>&1 </dev/null &
+exit 0

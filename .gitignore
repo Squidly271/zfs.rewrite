@@ -1,0 +1,7 @@
+.DS_Store
+._*
+
+# Per-clone Unraid SSH target. One line: user@host
+.unraid-host
+
+.claude/
