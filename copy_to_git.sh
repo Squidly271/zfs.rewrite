@@ -47,6 +47,9 @@ echo "==> Pruning macOS metadata"
 find "$LOCAL_DST" -name ".DS_Store" -delete
 find "$LOCAL_DST" -name "._*" -delete
 
+# The installer lives in plugins/, not in the package tree.
+rm -f "$LOCAL_DST/zfs.rewrite.plg"
+
 echo "==> Normalizing permissions to 0755"
 chmod -R 0755 "$LOCAL_DST"
 

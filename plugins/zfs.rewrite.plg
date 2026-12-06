@@ -1,0 +1,223 @@
+<?xml version='1.0' standalone='yes'?>
+<!DOCTYPE PLUGIN [
+<!ENTITY name      "zfs.rewrite">
+<!ENTITY author    "Andrew Zawadzki">
+<!ENTITY version   "2026.12.06.6">
+<!ENTITY md5       "a28c9215e9e675229bf79f4995c8a1b2">
+<!ENTITY launch    "Tools/ZfsRewrite">
+<!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
+<!ENTITY github    "Squidly271/zfs.rewrite">
+<!ENTITY pluginURL "https://raw.githubusercontent.com/&github;/main/plugins/&name;.plg">
+]>
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="6.12.0">
+<CHANGES>
+###2026.12.06.6
+- Lay the settings out as cards instead of the standard form.
+
+###2026.12.06.5
+- Show each setting note on the page instead of hiding it in Help.
+
+###2026.12.06.4
+- Lighten a button when the pointer is over it.
+
+###2026.12.06.3
+- Restyle the page buttons to match the status cards. The pool link is a Pool Information button.
+
+###2026.12.06.2
+- Link the status panel to the pool page for the pool in the current run.
+
+###2026.12.06.1
+- Add a physical rewrite setting. It is on by default, so rewritten blocks keep their original birth time.
+
+###2026.12.05.51
+- Pass filenames to zfs rewrite after -- so a name that starts with a dash is not read as a flag.
+
+###2026.12.05.50
+- Load the page style from a stylesheet and bind the controls with jQuery.
+
+###2026.12.05.49
+- Leave a space after the copyright name in the file header.
+
+###2026.12.05.48
+- Add the GPLv2 header to each file.
+
+###2026.12.05.47
+- Lay out the status, progress, and run times as one panel.
+
+###2026.12.05.46
+- Show the elapsed time and estimated finish under the status line.
+
+###2026.12.05.45
+- Show the time a run was first started under the status line.
+
+###2026.12.05.44
+- Keep the rewrite speed at the last counted file instead of letting it fall while a file is still running.
+
+###2026.12.05.43
+- Use a normal weight for the status labels.
+
+###2026.12.05.42
+- Put the rewrite speed in brackets after bytes done, and keep the stat numbers at a normal weight.
+
+###2026.12.05.41
+- Show the rewrite speed with one decimal place.
+
+###2026.12.05.40
+- Show the rewrite speed as KB/s, MB/s, or GB/s.
+
+###2026.12.05.39
+- Label the rewrite speed as MB/s or GB/s.
+
+###2026.12.05.38
+- Show the rewrite speed with bytes done.
+
+###2026.12.05.37
+- Idle and paused status lines no longer mention a saved marker.
+
+###2026.12.05.36
+- Do not show the progress marker path on the page.
+
+###2026.12.05.35
+- Keep rewrite progress in /tmp and copy it to the flash when a run stops or pauses. Do not keep a log.
+
+###2026.12.05.34
+- Stop querying pool space before and after each file. The page reads the pool on its own.
+
+###2026.12.05.33
+- Refresh the status every 30 seconds.
+
+###2026.12.05.32
+- Name the pool cards Starting Pool Allocation and Current Pool Allocation.
+
+###2026.12.05.31
+- Starting and Current show the pool's allocated space, free space, and fragmentation.
+
+###2026.12.05.30
+- Keep the progress bar under the status line on the azure and gray themes.
+
+###2026.12.05.29
+- Show the last scanned file while a scan is running.
+
+###2026.12.05.28
+- While scanning, update files and bytes remaining and clear the other status fields.
+
+###2026.12.05.27
+- Skip the log write when /mnt/user is already unmounted, instead of raising a PHP warning.
+
+###2026.12.05.26
+- Keep the page within the viewport so it does not show a horizontal scrollbar.
+
+###2026.12.05.25
+- Keep the stop request in /tmp so an array stop is still seen after /mnt/user unmounts.
+
+###2026.12.05.24
+- Refuse to start or resume a rewrite while its pool is degraded, and show a red banner.
+
+###2026.12.05.23
+- Resume an unfinished run after the array has fully started.
+
+###2026.12.05.22
+- Remove the Options heading, and disable Start over when no progress marker is saved.
+
+###2026.12.05.21
+- Confirm a path change while a run is stopped, the same as when it is paused.
+
+###2026.12.05.20
+- Send an Unraid notification when a rewrite finishes.
+
+###2026.12.05.19
+- Confirm before a path change while paused clears the saved progress. Put Save inside a span.
+
+###2026.12.05.18
+- Say fragmentation, and keep every status block visible before it has a value.
+
+###2026.12.05.17
+- Show pool fragmentation after the Starting and Current free space.
+
+###2026.12.05.16
+- Remove dry run. While a rewrite is running, settings and Save stay disabled.
+
+###2026.12.05.15
+- Remove the progress popup. A run no longer opens it, and the page has no button for it.
+
+###2026.12.05.14
+- Show free space, file counts, byte counts, and the current file as labeled figures.
+
+###2026.12.05.13
+- Leave the percentage off the Running line. The progress bar still shows it.
+
+###2026.12.05.12
+- Fill the progress bar from bytes finished and bytes still left.
+
+###2026.12.05.11
+- Calculate time remaining in the rewrite script when a file begins, and keep that value until the next file begins.
+
+###2026.12.05.10
+- Show sizes as T at 1T and above, otherwise G, otherwise M, otherwise K.
+
+###2026.12.05.9
+- Show files done and remaining, and bytes done and remaining, in the same three-decimal sizes as the current file.
+
+###2026.12.05.8
+- Estimate time left from bytes finished and bytes still left, using each file's size.
+
+###2026.12.05.7
+- Refresh Current pool free space every 10 seconds while the page is open.
+
+###2026.12.05.6
+- Show Starting, Current, and the difference with three decimal places.
+
+###2026.12.05.5
+- Show original free, current free, and the total difference, then the file, then free space after the rewrite with saved MB.
+
+###2026.12.05.4
+- Read pool free space with zpool list -pj and show those byte counts with two decimals.
+
+###2026.12.05.3
+- Show every free-space figure in the same units as zpool list.
+
+###2026.12.05.2
+- Show zpool free space in MB: original, before the file, after the file, and the percent saved.
+
+###2026.12.05.1
+- Record pool free space when a run starts. After each file, show the new free space, the original free space, and the percent saved.
+
+###2026.12.05
+- Add a Tools page for zfs rewrite, with options, a progress popup, a saved marker, and resume after the array starts.
+</CHANGES>
+
+<FILE Run="/bin/bash">
+<INLINE>
+# Remove previous packages
+rm -f $(ls /boot/config/plugins/&name;/&name;*.txz 2>/dev/null &#124; grep -v '&version;')
+</INLINE>
+</FILE>
+
+<!--
+The package.
+-->
+<FILE Name="/boot/config/plugins/&name;/&name;-&version;-x86_64-1.txz" Run="upgradepkg --install-new --reinstall">
+<URL>https://raw.githubusercontent.com/&github;/main/archive/&name;-&version;-x86_64-1.txz</URL>
+<MD5>&md5;</MD5>
+</FILE>
+
+<FILE Run="/bin/bash">
+<INLINE>
+echo ""
+echo "----------------------------------------------------"
+echo " &name; has been installed."
+echo " Copyright 2026, Andrew Zawadzki"
+echo " Version: &version;"
+echo "----------------------------------------------------"
+echo ""
+</INLINE>
+</FILE>
+
+<FILE Run="/bin/bash" Method="remove">
+<INLINE>
+removepkg &name;-&version;-x86_64-1
+rm -rf &plugdir;
+rm -rf /boot/config/plugins/&name;
+</INLINE>
+</FILE>
+</PLUGIN>
