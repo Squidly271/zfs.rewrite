@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
-<!ENTITY version   "2026.12.07">
-<!ENTITY md5       "e03e8aae43e1ad020e2a3c14118ae227">
+<!ENTITY version   "2026.12.08">
+<!ENTITY md5       "c9c226e79c0ea544ce99f2a6897e5f54">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -11,6 +11,13 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="6.12.0">
 <CHANGES>
+###2026.12.08
+- The error count turns red when it is above zero. Clicking it opens a scrolling list of failed files.
+- Exit 1 is shown as General I/O error. Exit 2 is shown as Invalid Option (File Not found).
+- Each failure is saved. The list is copied to the flash when the run exits, including an array stop.
+- Settings sits between the status and the options.
+- The root path starts on Please select. No path is chosen until you pick one.
+
 ###2026.12.07
 - Show every rewrite error, and put the error count beside the current file.
 - Sort largest to smallest or oldest to newest, for the whole tree or each top-level folder.

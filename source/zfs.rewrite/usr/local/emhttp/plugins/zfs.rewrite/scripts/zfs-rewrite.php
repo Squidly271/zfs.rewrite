@@ -58,7 +58,7 @@ Usage:
   php zfs_rewrite_tree_resumable.php [options]
 
 Options:
-  --root=/mnt/storage
+  --root=PATH
   --state=./zfs-rewrite-state.json
   --log=./zfs-rewrite.log
   --lock=./zfs-rewrite.lock
@@ -89,7 +89,11 @@ TXT;
     exit(0);
 }
 
-$root = $options['root'] ?? '/mnt/storage';
+if (!is_string($options['root'] ?? null) || trim($options['root']) === '') {
+    fwrite(STDERR, "Choose a root path with --root." . PHP_EOL);
+    exit(1);
+}
+$root = trim($options['root']);
 $statePath = $options['state'] ?? $scriptDir . '/zfs-rewrite-state.json';
 $logPath = $options['log'] ?? $scriptDir . '/zfs-rewrite.log';
 $lockPath = $options['lock'] ?? $scriptDir . '/zfs-rewrite.lock';
@@ -160,9 +164,10 @@ function logLine(string $logPath, string $message): void
 }
 
 /**
- * Copy the live state and file list onto the flash.
+ * Copy the live state, the file list, and the error list onto the flash.
  *
  * A source path that already starts with /boot/ is skipped, so this is not used to copy the flash onto itself. Each file is copied to a temp name and then renamed. A missing source is skipped.
+ * The shutdown handler calls this when the process exits. An array stop exits after the current file, so the error list reaches the flash then. A user stop and a finished run copy it the same way.
  *
  * @param string $statePath Live state JSON path.
  * @param string $filesSnapshotPath Live file-list snapshot path.
@@ -177,7 +182,8 @@ function persistProgress(string $statePath, string $filesSnapshotPath): void
     if (!is_dir($boot) && !@mkdir($boot, 0755, true) && !is_dir($boot)) {
         return;
     }
-    foreach ([$statePath, $filesSnapshotPath] as $src) {
+    $sources = [$statePath, $filesSnapshotPath, rewriteErrorsPath($statePath)];
+    foreach ($sources as $src) {
         if (!is_file($src)) {
             continue;
         }
@@ -189,6 +195,33 @@ function persistProgress(string $statePath, string $filesSnapshotPath): void
             @unlink($tmp);
         }
     }
+}
+
+/**
+ * Return the path of the error list that belongs with a state file.
+ *
+ * The file sits beside the state file and is named zfs-rewrite-errors.json. The live copy is under /tmp. The flash copy uses the same name.
+ *
+ * @param string $statePath Path of the state JSON file.
+ * @return string Path of the error list.
+ */
+function rewriteErrorsPath(string $statePath): string
+{
+    return dirname($statePath) . '/zfs-rewrite-errors.json';
+}
+
+/**
+ * Write the error list next to the state file.
+ *
+ * The object is errors, an array of path, exit code, index, and time. The flash copy is made later by persistProgress().
+ *
+ * @param string $statePath Path of the state JSON file.
+ * @param list<array<string, mixed>> $errors Failures recorded so far.
+ * @return void
+ */
+function saveRewriteErrors(string $statePath, array $errors): void
+{
+    saveJsonFile(rewriteErrorsPath($statePath), ['errors' => array_values($errors)]);
 }
 
 /**
@@ -1163,6 +1196,7 @@ try {
             'starting_dataset' => $startDataset,
         ];
         saveJsonFile($statePath, $state);
+        saveRewriteErrors($statePath, []);
         @unlink('/tmp/zfs.rewrite.scan.json');
         $orderLabel = $order === 'oldest' ? 'oldest to newest' : 'largest to smallest';
         $scopeLabel = $orderScope === 'folder' ? 'individual folders' : 'entire tree';
@@ -1208,6 +1242,7 @@ try {
             $state['errors'][] = $state['last_error'];
         }
     }
+    saveRewriteErrors($statePath, $state['errors']);
 
     $bytePrefix = bytePrefix($files);
     $runStartedAt = time();
@@ -1248,6 +1283,7 @@ try {
             ];
             $state['errors'][] = $error;
             $state['last_error'] = $error;
+            saveRewriteErrors($statePath, $state['errors']);
         } else {
             $completed++;
             logLine($logPath, "  -> OK");

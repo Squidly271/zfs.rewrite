@@ -18,7 +18,8 @@ $cfg = zr_read_cfg();
 $mounts = zr_mountpoints();
 $mountPaths = array_column($mounts, 'mountpoint');
 $volumes = zr_zfs_volumes($mountPaths);
-$rootKnown = in_array($cfg['root'], $mountPaths, true);
+$rootBlank = trim($cfg['root']) === '';
+$rootKnown = !$rootBlank && in_array($cfg['root'], $mountPaths, true);
 $minPresets = ['auto', '0', '512K', '1M', '2M', '4M', '8M', '1G', '2G'];
 $minKnown = in_array($cfg['min_size'], $minPresets, true);
 $rootWarning = zr_root_warning($cfg['root']);
@@ -70,23 +71,37 @@ $zfsMissing = zr_zfs_bin() === null;
 <div id="zr-error-count" class="zr-empty"><div class="zr-stat"><span class="zr-stat-label">_(Errors)_</span><span class="zr-stat-value"></span></div></div>
 <div id="zr-current"></div>
 <div id="zr-error"></div>
+<div id="zr-error-dialog" class="zr-off" role="dialog" aria-modal="true" aria-labelledby="zr-error-title">
+  <div id="zr-error-panel">
+    <div id="zr-error-head">
+      <div id="zr-error-title"><?=_('Errors')?></div>
+      <input type="button" class="zr-btn" id="zr-error-close" value="<?=_('Close')?>">
+    </div>
+    <div id="zr-error-scroll">
+      <div id="zr-error-list" tabindex="0" aria-label="<?=htmlspecialchars(_('Failed files'), ENT_QUOTES, 'UTF-8')?>"></div>
+      <div id="zr-error-bar" class="zr-off" aria-hidden="true"><div id="zr-error-thumb"></div></div>
+    </div>
+  </div>
+</div>
 <div id="zr-warn"><?=htmlspecialchars($rootWarning, ENT_QUOTES, 'UTF-8')?></div>
 <?php if ($zfsMissing): ?>
 <div id="zr-zfs-missing">_(zfs was not found. Install ZFS before starting a run.)_</div>
 <?php endif; ?>
 <script src="<?autov('/webGui/javascript/jquery.filetree.js')?>" charset="utf-8"></script>
 <script src="<?autov('/webGui/javascript/jquery.switchbutton.js')?>"></script>
+<div id="zr-settings-title"><?=_('Settings')?></div>
 <form id="zr-form">
 <div class="zr-option">
 	<label class="zr-option-label" for="zr-root">_(Root path)_</label>
 	<select class="zr-control" id="zr-root" name="root">
+	<option value=""<?=$rootBlank ? ' selected' : ''?>><?=_('Please select')?></option>
 	<?php foreach ($mounts as $row): ?>
 	<option value="<?=htmlspecialchars($row['mountpoint'], ENT_QUOTES, 'UTF-8')?>"<?=$rootKnown && $cfg['root'] === $row['mountpoint'] ? ' selected' : ''?>><?=htmlspecialchars($row['dataset'] . '  ' . $row['mountpoint'], ENT_QUOTES, 'UTF-8')?></option>
 	<?php endforeach; ?>
-	<option value="__custom__"<?=$rootKnown ? '' : ' selected'?>><?=_('Custom path')?></option>
+	<option value="__custom__"<?=!$rootBlank && !$rootKnown ? ' selected' : ''?>><?=_('Custom path')?></option>
 	</select>
-	<input class="zr-control<?=$rootKnown ? ' zr-off' : ''?>" type="text" id="zr-custom-root" name="root_custom" value="<?=htmlspecialchars($rootKnown ? '' : $cfg['root'], ENT_QUOTES, 'UTF-8')?>" placeholder="/mnt/storage">
-	<div id="zr-picker" class="<?=$rootKnown ? 'zr-off' : ''?>"></div>
+	<input class="zr-control<?=$rootBlank || $rootKnown ? ' zr-off' : ''?>" type="text" id="zr-custom-root" name="root_custom" value="<?=htmlspecialchars($rootBlank || $rootKnown ? '' : $cfg['root'], ENT_QUOTES, 'UTF-8')?>">
+	<div id="zr-picker" class="<?=$rootBlank || $rootKnown ? 'zr-off' : ''?>"></div>
 	<p class="zr-note"><?=_('Walk this directory. Custom path browses folders on the ZFS volumes. /mnt/user and /mnt/disk are the wrong path for zfs rewrite.')?></p>
 </div>
 <div class="zr-option">
@@ -597,12 +612,40 @@ function zrNum(n) {
 }
 
 /**
- * List the recorded failures, one path per line.
+ * Name a rewrite exit code.
  *
- * errors is the full list. An older status that only has last_error uses that one row.
+ * Exit 1 is a general I/O error. Exit 2 is an invalid option, which includes a file that is no longer there. Any other code keeps its number.
+ *
+ * @param {number|string} code Exit code stored with the failed path.
+ * @returns string Reason shown beside the path. Empty when the code is missing.
+ */
+function zrExitReason(code) {
+  if (code === undefined || code === null || code === '') return '';
+  var n = parseInt(code, 10);
+  if (n === 1) return "<?=_('General I/O error')?>";
+  if (n === 2) return "<?=_('Invalid Option (File Not found)')?>";
+  return "<?=_('Exit')?> " + code;
+}
+
+/**
+ * Escape text for insertion into the error list.
+ *
+ * The list is built as HTML so a path cannot be treated as markup.
+ *
+ * @param {string} value Text to escape.
+ * @returns string Escaped HTML.
+ */
+function zrEsc(value) {
+  return $('<div>').text(value == null ? '' : String(value)).html();
+}
+
+/**
+ * List the recorded failures.
+ *
+ * errors is the full list. An older status that only has last_error uses that one row. Each item has the path and the reason for that exit code.
  *
  * @param {Object} data Status object. Uses errors and last_error.
- * @returns string[] Lines of path and exit code.
+ * @returns Object[] Rows with path and reason.
  */
 function zrErrorLines(data) {
   var rows = (data && Array.isArray(data.errors)) ? data.errors : [];
@@ -610,22 +653,22 @@ function zrErrorLines(data) {
   var lines = [];
   $.each(rows, function(_, row) {
     if (!row || !row.path) return;
-    var line = row.path;
-    if (row.exit_code !== undefined && row.exit_code !== null && row.exit_code !== '') line += ' (exit ' + row.exit_code + ')';
-    lines.push(line);
+    lines.push({path: String(row.path), reason: zrExitReason(row.exit_code)});
   });
   return lines;
 }
 
 /**
- * Show the error count and every failure.
+ * Show the error count and remember the paths for the list.
  *
- * The count card shares the current-file row and hides when there are no failures. The list is one line per recorded path.
+ * The count card shares the current-file row, turns red when the count is above zero, and hides when there are no failures. The paths are shown when the card is clicked. An open list is redrawn in place and keeps its scroll position.
  *
  * @param {Object} data Status object. Uses failed, errors, and last_error.
  * @returns void
  */
 var zrErrorCount = null;
+var zrErrorPopup = [];
+var zrErrorReturn = null;
 
 /**
  * Return the error-count card, including after it has been lifted out of the report.
@@ -639,17 +682,124 @@ function zrErrorCountNode() {
   return zrErrorCount;
 }
 
+/**
+ * Paint the error count and keep the open list current.
+ *
+ * The count card shares the current-file row. It turns red when the count is above zero and hides when there are no failures. An open list is redrawn without moving its scroll position.
+ *
+ * @param {Object} data Status object. Uses failed, errors, and last_error.
+ * @returns void
+ */
 function zrPaintErrors(data) {
   var lines = zrErrorLines(data);
   var count = Math.max(data && data.failed ? data.failed : 0, lines.length);
+  var missing = count - lines.length;
+  zrErrorPopup = lines.slice();
+  if (missing === 1) zrErrorPopup.push({note: "<?=_('1 earlier failure was not saved.')?>"});
+  else if (missing > 1) zrErrorPopup.push({note: missing + " <?=_('earlier failures were not saved.')?>"});
   var $count = zrErrorCountNode();
-  $count.toggleClass('zr-empty', count < 1);
+  $count.toggleClass('zr-empty', count < 1).toggleClass('zr-bad', count > 0);
+  $count.attr({
+    role: count > 0 ? 'button' : 'group',
+    tabindex: count > 0 ? '0' : '-1',
+    'aria-controls': 'zr-error-dialog',
+    'aria-expanded': $('#zr-error-dialog').hasClass('zr-off') ? 'false' : 'true',
+    'aria-label': count > 0 ? ("<?=_('Errors')?> " + zrNum(count)) : "<?=_('Errors')?>"
+  });
   $count.find('.zr-stat-value').text(count ? zrNum(count) : '');
   var $file = $('#zr-report > .zr-stats').has('.zr-stat-wide').last();
   if ($file.length) {
     $file.toggleClass('zr-file-row', count >= 1).append($count);
   }
-  $('#zr-error').text(lines.join('\n'));
+  $('#zr-error').empty();
+  if (count < 1) zrHideErrors();
+  else if (!$('#zr-error-dialog').hasClass('zr-off')) zrFillErrors();
+}
+
+/**
+ * Draw the saved failures into the scrollable list.
+ *
+ * Each path is one row, with the reason beside it. A note about failures that were not saved is last. The current scroll position is kept.
+ *
+ * @returns void
+ */
+function zrFillErrors() {
+  var $list = $('#zr-error-list');
+  var top = $list.scrollTop();
+  var html = $.map(zrErrorPopup, function(row) {
+    if (!row) return '';
+    if (row.note) return '<div class="zr-error-note">' + zrEsc(row.note) + '</div>';
+    var why = row.reason ? '<div class="zr-error-why">' + zrEsc(row.reason) + '</div>' : '';
+    return '<div class="zr-error-row"><div class="zr-error-path">' + zrEsc(row.path) + '</div>' + why + '</div>';
+  }).join('');
+  $list.html(html);
+  $list.scrollTop(top);
+  zrErrorBar();
+}
+
+/**
+ * Place the list scrollbar.
+ *
+ * The bar is hidden when every failure fits. When the list is taller than the panel, the thumb shows how much is visible and where the scroll position is.
+ *
+ * @returns void
+ */
+function zrErrorBar() {
+  var list = document.getElementById('zr-error-list');
+  var bar = document.getElementById('zr-error-bar');
+  var thumb = document.getElementById('zr-error-thumb');
+  if (!list || !bar || !thumb) return;
+  var max = list.scrollHeight - list.clientHeight;
+  if (max <= 1) {
+    bar.classList.add('zr-off');
+    return;
+  }
+  bar.classList.remove('zr-off');
+  var track = bar.clientHeight;
+  var thumbH = Math.max(24, track * (list.clientHeight / list.scrollHeight));
+  if (thumbH > track) thumbH = track;
+  var room = Math.max(track - thumbH, 0);
+  thumb.style.height = thumbH + 'px';
+  thumb.style.top = (room > 0 ? (list.scrollTop / max) * room : 0) + 'px';
+}
+
+/**
+ * Open the list of failed files.
+ *
+ * The list is a panel on this page, with its own scrollbar. Clicking the card again closes it. Nothing opens when the count is zero.
+ *
+ * @returns void
+ */
+function zrShowErrors() {
+  var $count = zrErrorCountNode();
+  if (!$count.hasClass('zr-bad') || !zrErrorPopup.length) return;
+  var $dialog = $('#zr-error-dialog');
+  if (!$dialog.hasClass('zr-off')) {
+    zrHideErrors();
+    return;
+  }
+  zrFillErrors();
+  zrErrorReturn = document.activeElement;
+  $dialog.removeClass('zr-off');
+  zrErrorBar();
+  $count.attr('aria-expanded', 'true');
+  $('#zr-error-close').trigger('focus');
+}
+
+/**
+ * Close the failed-file list.
+ *
+ * Focus returns to the control that opened the list. Closing when it is already closed does nothing.
+ *
+ * @returns void
+ */
+function zrHideErrors() {
+  var $dialog = $('#zr-error-dialog');
+  if ($dialog.hasClass('zr-off')) return;
+  $dialog.addClass('zr-off');
+  zrErrorCountNode().attr('aria-expanded', 'false');
+  if (zrErrorReturn && typeof zrErrorReturn.focus === 'function') zrErrorReturn.focus();
+  zrErrorReturn = null;
 }
 
 /**
@@ -941,15 +1091,15 @@ function zrCancel() {
 /**
  * Fill the form with the built-in settings.
  *
- * The root uses the default path when that mount is in the list. Otherwise the custom path box holds it. Nothing is saved and a paused run is left in place. Cancel appears when the result differs from the saved form.
+ * The root becomes Please select. Nothing is saved and a paused run is left in place. Cancel appears when the result differs from the saved form.
  *
  * @returns void
  */
 function zrDefault() {
-  var root = zrDefaults.root || '/mnt/storage';
-  var known = $('#zr-root option').filter(function() { return this.value === root; }).length > 0;
+  var root = zrDefaults.root || '';
+  var known = root !== '' && $('#zr-root option').filter(function() { return this.value === root; }).length > 0;
   zrRootQuiet = true;
-  if (known) {
+  if (root === '' || known) {
     $('#zr-root').val(root);
     $('#zr-custom-root').val('');
   } else {
@@ -1056,6 +1206,60 @@ $(function() {
     $('#zr-resume').switchButton('option', 'checked', !$('#zr-resume').prop('checked'));
   });
   $('#zr-resume').on('change', zrSaveResume);
+  $('#zr-error-count').on('click', zrShowErrors);
+  $('#zr-error-count').on('keydown', function(event) {
+    if (event.key !== ' ' && event.key !== 'Enter') return;
+    event.preventDefault();
+    zrShowErrors();
+  });
+  $('#zr-error-close').on('click', zrHideErrors);
+  $('#zr-error-list').on('scroll', zrErrorBar);
+  var zrThumbDrag = null;
+  $('#zr-error-thumb').on('mousedown', function(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    zrThumbDrag = {y: event.clientY, top: document.getElementById('zr-error-list').scrollTop};
+  });
+  $(document).on('mousemove', function(event) {
+    if (!zrThumbDrag) return;
+    var list = document.getElementById('zr-error-list');
+    var bar = document.getElementById('zr-error-bar');
+    var thumb = document.getElementById('zr-error-thumb');
+    var max = list.scrollHeight - list.clientHeight;
+    var room = bar.clientHeight - thumb.offsetHeight;
+    if (max <= 0 || room <= 0) return;
+    list.scrollTop = zrThumbDrag.top + (event.clientY - zrThumbDrag.y) * (max / room);
+  });
+  $(document).on('mouseup', function() { zrThumbDrag = null; });
+  $('#zr-error-bar').on('mousedown', function(event) {
+    if (event.target.id === 'zr-error-thumb') return;
+    event.preventDefault();
+    var list = document.getElementById('zr-error-list');
+    var rect = this.getBoundingClientRect();
+    var max = list.scrollHeight - list.clientHeight;
+    list.scrollTop = ((event.clientY - rect.top) / rect.height) * max;
+  });
+  $('#zr-error-dialog').on('mousedown', function(event) {
+    if (event.target === this) zrHideErrors();
+  });
+  $('#zr-error-dialog').on('keydown', function(event) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      zrHideErrors();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    var close = document.getElementById('zr-error-close');
+    var list = document.getElementById('zr-error-list');
+    if (!close || !list) return;
+    if (event.shiftKey && document.activeElement === close) {
+      event.preventDefault();
+      list.focus();
+    } else if (!event.shiftKey && document.activeElement === list) {
+      event.preventDefault();
+      close.focus();
+    }
+  });
   $('#zr-form').on('submit', function(event) { event.preventDefault(); });
   $('#zr-form').on('change input', zrDirty);
   $('#zr-root, #zr-custom-root').on('change', zrRootChanged);

@@ -49,14 +49,14 @@ function zr_array_started(): bool
 /**
  * Return the settings used when a key is missing from the config files.
  *
- * The keys are root, min_size, sleep_ms, physical, order, order_scope, and auto_resume. physical defaults to yes. order defaults to largest. order_scope defaults to tree. auto_resume defaults to no.
+ * The keys are root, min_size, sleep_ms, physical, order, order_scope, and auto_resume. root is empty until a path is chosen. physical defaults to yes. order defaults to largest. order_scope defaults to tree. auto_resume defaults to no.
  *
  * @return array<string, string> Default settings.
  */
 function zr_defaults(): array
 {
     return [
-        'root' => '/mnt/storage',
+        'root' => '',
         'min_size' => 'auto',
         'sleep_ms' => '0',
         'physical' => 'yes',
@@ -369,6 +369,9 @@ function zr_normalize_cfg(array $in, bool $mustExist): array|string
     if ($rootIn === '__custom__') {
         $rootIn = trim((string)($in['root_custom'] ?? ''));
     }
+    if ($rootIn === '') {
+        return 'Choose a root path.';
+    }
     $root = zr_valid_root($rootIn, $mustExist);
     if ($root === null) {
         return $mustExist
@@ -575,15 +578,15 @@ function zr_publish_start(): array
 }
 
 /**
- * Return the two progress file names.
+ * Return the progress file names.
  *
- * The names are zfs-rewrite-state.json and zfs-rewrite-state.files.json. Callers join them onto the flash, appdata, or /tmp directory.
+ * The names are zfs-rewrite-state.json, zfs-rewrite-state.files.json, and zfs-rewrite-errors.json. Callers join them onto the flash, appdata, or /tmp directory.
  *
- * @return list<string> The state name, then the file-list snapshot name.
+ * @return list<string> The state name, the file-list snapshot name, then the error-list name.
  */
 function zr_progress_names(): array
 {
-    return ['zfs-rewrite-state.json', 'zfs-rewrite-state.files.json'];
+    return ['zfs-rewrite-state.json', 'zfs-rewrite-state.files.json', 'zfs-rewrite-errors.json'];
 }
 
 /**
@@ -1792,7 +1795,7 @@ function zr_clear_marker(): array
 /**
  * List every recorded rewrite failure.
  *
- * errors is the full list. An older state that only kept last_error contributes that one row. Each row has a path and an exit code.
+ * errors in the state is the full list. The saved error file is used when the state has none. An older state that only kept last_error contributes that one row. Each row has a path and an exit code.
  *
  * @param array<string, mixed> $state Rewrite state.
  * @return list<array{path: string, exit_code: int}> Failures in the order they happened.
@@ -1802,7 +1805,15 @@ function zr_error_list(array $state): array
     $rows = [];
     $source = $state['errors'] ?? null;
     if (!is_array($source) || $source === []) {
-        $source = isset($state['last_error']) && is_array($state['last_error']) ? [$state['last_error']] : [];
+        $saved = zr_read_json(ZR_BOOT_DIR . '/zfs-rewrite-errors.json');
+        $live = zr_read_json(ZR_LIVE . '/zfs-rewrite-errors.json');
+        if (isset($live['errors']) && is_array($live['errors']) && $live['errors'] !== []) {
+            $source = $live['errors'];
+        } elseif (isset($saved['errors']) && is_array($saved['errors']) && $saved['errors'] !== []) {
+            $source = $saved['errors'];
+        } else {
+            $source = isset($state['last_error']) && is_array($state['last_error']) ? [$state['last_error']] : [];
+        }
     }
     foreach ($source as $row) {
         if (!is_array($row) || !isset($row['path']) || (string)$row['path'] === '') {
