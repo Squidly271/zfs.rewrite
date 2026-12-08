@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
-<!ENTITY version   "2026.12.06c">
-<!ENTITY md5       "6baa3c7feb55567777782fa165c71161">
+<!ENTITY version   "2026.12.07">
+<!ENTITY md5       "5f6b1166e35a16d9060a2dd61493fcda">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -11,7 +11,7 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="6.12.0">
 <CHANGES>
-###2026.12.06c
+###2026.12.07
 - Show every rewrite error, and put the error count beside the current file.
 - Sort largest to smallest or oldest to newest, for the whole tree or each top-level folder.
 - A custom path browses folders on ZFS volumes.
