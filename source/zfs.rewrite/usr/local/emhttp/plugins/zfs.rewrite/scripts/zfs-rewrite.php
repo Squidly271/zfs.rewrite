@@ -20,8 +20,10 @@ declare(strict_types=1);
  *
  * Behavior:
  * - walks the entire tree once, sizes every file, and produces a global
- *   eligibility-filtered list sorted largest-first across the whole root
- *   (not per-directory)
+ *   eligibility-filtered list across the whole root (not per-directory)
+ * - --order=largest sorts biggest files first. --order=oldest sorts oldest files first
+ * - --order-scope=tree sorts that list across the whole root. --order-scope=folder
+ *   sorts each top-level folder on its own and rewrites that folder as one block
  * - eligibility: file size >= min-size
  * - in auto mode, min-size is resolved per dataset (recordsize * data_drives * 1.5
  *   for raidz, recordsize * 1.5 otherwise); each file is filtered against the
@@ -41,6 +43,8 @@ $options = getopt('', [
     'lock::',
     'sleep-ms::',
     'min-size::',
+    'order::',
+    'order-scope::',
     'physical',
     'reset-state',
     'help',
@@ -54,16 +58,20 @@ Usage:
   php zfs_rewrite_tree_resumable.php [options]
 
 Options:
-  --root=/mnt/storage
+  --root=PATH
   --state=./zfs-rewrite-state.json
   --log=./zfs-rewrite.log
   --lock=./zfs-rewrite.lock
   --sleep-ms=250
   --min-size=auto
+  --order=largest
+  --order-scope=tree
   --physical
   --reset-state
   --help
 
+--order=largest rewrites the biggest files first. --order=oldest rewrites the oldest files first.
+--order-scope=tree sorts the whole list. --order-scope=folder sorts each top-level folder, then rewrites that folder before the next.
 --physical passes -P to zfs rewrite. Rewritten blocks keep their original birth time.
 
 min-size examples:
@@ -81,23 +89,53 @@ TXT;
     exit(0);
 }
 
-$root = $options['root'] ?? '/mnt/storage';
+if (!is_string($options['root'] ?? null) || trim($options['root']) === '') {
+    fwrite(STDERR, "Choose a root path with --root." . PHP_EOL);
+    exit(1);
+}
+$root = trim($options['root']);
 $statePath = $options['state'] ?? $scriptDir . '/zfs-rewrite-state.json';
 $logPath = $options['log'] ?? $scriptDir . '/zfs-rewrite.log';
 $lockPath = $options['lock'] ?? $scriptDir . '/zfs-rewrite.lock';
 $stopRequestPath = '/tmp/zfs.rewrite.stop';
 $sleepMs = isset($options['sleep-ms']) ? (int)$options['sleep-ms'] : 0;
 $minSizeRaw = $options['min-size'] ?? 'auto';
+$order = is_string($options['order'] ?? null) ? strtolower($options['order']) : 'largest';
+if ($order !== 'largest' && $order !== 'oldest') {
+    fwrite(STDERR, "Invalid --order. Use largest or oldest." . PHP_EOL);
+    exit(1);
+}
+$orderScope = is_string($options['order-scope'] ?? null) ? strtolower($options['order-scope']) : 'tree';
+if ($orderScope !== 'tree' && $orderScope !== 'folder') {
+    fwrite(STDERR, "Invalid --order-scope. Use tree or folder." . PHP_EOL);
+    exit(1);
+}
 $physical = array_key_exists('physical', $options);
 $resetState = array_key_exists('reset-state', $options);
 
 $filesSnapshotPath = preg_replace('/\.json$/i', '', $statePath) . '.files.json';
 
+/**
+ * Return the current time as an ISO 8601 string.
+ *
+ * The value is date('c'), in the server's default timezone. It is stored on the state and on the free-space baseline.
+ *
+ * @return string ISO 8601 timestamp.
+ */
 function nowIso(): string
 {
     return date('c');
 }
 
+/**
+ * Create the parent directory of a path.
+ *
+ * A parent under /mnt/user is refused when /mnt/user itself is not mounted, so a rewrite does not create a directory on the wrong filesystem.
+ *
+ * @param string $path File path whose parent must exist.
+ * @throws RuntimeException When the directory cannot be created.
+ * @return void
+ */
 function ensureParentDir(string $path): void
 {
     $dir = dirname($path);
@@ -112,10 +150,29 @@ function ensureParentDir(string $path): void
     }
 }
 
+/**
+ * Accept a log call and discard it.
+ *
+ * A log is not kept. Callers still pass a path and a message so the call sites stay in place.
+ *
+ * @param string $logPath Unused path that older versions wrote.
+ * @param string $message Unused message.
+ * @return void
+ */
 function logLine(string $logPath, string $message): void
 {
 }
 
+/**
+ * Copy the live state, the file list, and the error list onto the flash.
+ *
+ * A source path that already starts with /boot/ is skipped, so this is not used to copy the flash onto itself. Each file is copied to a temp name and then renamed. A missing source is skipped.
+ * The shutdown handler calls this when the process exits. An array stop exits after the current file, so the error list reaches the flash then. A user stop and a finished run copy it the same way.
+ *
+ * @param string $statePath Live state JSON path.
+ * @param string $filesSnapshotPath Live file-list snapshot path.
+ * @return void
+ */
 function persistProgress(string $statePath, string $filesSnapshotPath): void
 {
     if (str_starts_with($statePath, '/boot/')) {
@@ -125,7 +182,8 @@ function persistProgress(string $statePath, string $filesSnapshotPath): void
     if (!is_dir($boot) && !@mkdir($boot, 0755, true) && !is_dir($boot)) {
         return;
     }
-    foreach ([$statePath, $filesSnapshotPath] as $src) {
+    $sources = [$statePath, $filesSnapshotPath, rewriteErrorsPath($statePath)];
+    foreach ($sources as $src) {
         if (!is_file($src)) {
             continue;
         }
@@ -139,6 +197,44 @@ function persistProgress(string $statePath, string $filesSnapshotPath): void
     }
 }
 
+/**
+ * Return the path of the error list that belongs with a state file.
+ *
+ * The file sits beside the state file and is named zfs-rewrite-errors.json. The live copy is under /tmp. The flash copy uses the same name.
+ *
+ * @param string $statePath Path of the state JSON file.
+ * @return string Path of the error list.
+ */
+function rewriteErrorsPath(string $statePath): string
+{
+    return dirname($statePath) . '/zfs-rewrite-errors.json';
+}
+
+/**
+ * Write the error list next to the state file.
+ *
+ * The object is errors, an array of path, exit code, index, and time. The flash copy is made later by persistProgress().
+ *
+ * @param string $statePath Path of the state JSON file.
+ * @param list<array<string, mixed>> $errors Failures recorded so far.
+ * @return void
+ */
+function saveRewriteErrors(string $statePath, array $errors): void
+{
+    saveJsonFile(rewriteErrorsPath($statePath), ['errors' => array_values($errors)]);
+}
+
+/**
+ * Send an Unraid notification when the run finishes.
+ *
+ * A run with any failed file uses warning importance. A clean run uses normal importance. The notification links to Tools/ZfsRewrite. Nothing is sent when the notify helper is missing.
+ *
+ * @param string $root Root that was rewritten.
+ * @param int $completed Files that finished.
+ * @param int $failed Files whose zfs rewrite command failed.
+ * @param int $total Files in the list.
+ * @return void
+ */
 function notifyRewriteFinished(string $root, int $completed, int $failed, int $total): void
 {
     $notify = '/usr/local/emhttp/webGui/scripts/notify';
@@ -166,6 +262,18 @@ function notifyRewriteFinished(string $root, int $completed, int $failed, int $t
     exec($cmd . ' >/dev/null 2>&1');
 }
 
+/**
+ * Exit when a stop file exists.
+ *
+ * This is called between files and during the scan, not during a zfs rewrite command, so the current command is left to finish.
+ * The process exits 0. A next index of zero or more is included in the message. The default -1 omits it.
+ *
+ * @param string $stopPath Stop-request file. Absence means keep going.
+ * @param string $logPath Passed to logLine(), which discards it.
+ * @param string $where Short description of the point where the stop was noticed.
+ * @param int $nextIndex File index to include in the message. -1 omits it.
+ * @return void This function does not return when a stop file exists.
+ */
 function exitIfStopRequested(string $stopPath, string $logPath, string $where, int $nextIndex = -1): void
 {
     if (!is_file($stopPath)) {
@@ -178,6 +286,14 @@ function exitIfStopRequested(string $stopPath, string $logPath, string $where, i
     exit(0);
 }
 
+/**
+ * Run a command and capture its output.
+ *
+ * Standard error is merged into the output. The command string is run by the shell, so callers must escape arguments themselves.
+ *
+ * @param string $cmd Shell command.
+ * @return array{0: int, 1: list<string>} Exit code, then output lines.
+ */
 function runCmd(string $cmd): array
 {
     $out = [];
@@ -186,6 +302,14 @@ function runCmd(string $cmd): array
     return [$exit, $out];
 }
 
+/**
+ * Read a JSON object.
+ *
+ * Unlike zr_read_json(), there is no size cap. A missing file, empty file, or non-object returns an empty array.
+ *
+ * @param string $path Absolute path.
+ * @return array<string, mixed> Decoded object, or an empty array.
+ */
 function loadJsonFile(string $path): array
 {
     if (!is_file($path)) {
@@ -201,6 +325,16 @@ function loadJsonFile(string $path): array
     return is_array($data) ? $data : [];
 }
 
+/**
+ * Write a JSON object.
+ *
+ * The JSON is pretty-printed. Nothing is written when the parent directory is missing. Encoding failure throws instead of writing a partial file.
+ *
+ * @param string $path Destination path.
+ * @param array<string, mixed> $data Object to encode.
+ * @throws RuntimeException When json_encode() fails.
+ * @return void
+ */
 function saveJsonFile(string $path, array $data): void
 {
     $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
@@ -214,6 +348,15 @@ function saveJsonFile(string $path, array $data): void
     @file_put_contents($path, $json . PHP_EOL, LOCK_EX);
 }
 
+/**
+ * Convert a size such as 1M into bytes.
+ *
+ * The units are B, K, KB, M, MB, G, GB, T, TB, P, and PB, on a 1024 base. A bare number is bytes.
+ *
+ * @param string $value Size text from --min-size.
+ * @throws InvalidArgumentException When the text is empty or the unit is unknown.
+ * @return int Size in bytes.
+ */
 function parseSizeToBytes(string $value): int
 {
     $v = trim($value);
@@ -241,6 +384,14 @@ function parseSizeToBytes(string $value): int
     return $num * $mult;
 }
 
+/**
+ * Format a byte count with a binary unit.
+ *
+ * The units run from B through PiB. The value is divided by 1024 until it is under 1024, then printed with two decimal places.
+ *
+ * @param int $bytes Byte count. Expected to be zero or positive.
+ * @return string A value such as 1.50 MiB.
+ */
 function formatBytes(int $bytes): string
 {
     $units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
@@ -253,6 +404,13 @@ function formatBytes(int $bytes): string
     return sprintf('%.2f %s', $v, $units[$u]);
 }
 
+/**
+ * List ZFS filesystem mount points.
+ *
+ * The command is zfs list -H -o name,mountpoint -t filesystem. Mount points of -, legacy, or none are skipped. The list is sorted with the longest mount point first so the first match is the deepest dataset.
+ *
+ * @return list<array{dataset: string, mountpoint: string}> Empty when zfs list fails.
+ */
 function fetchDatasetMountpoints(): array
 {
     [$exit, $out] = runCmd('zfs list -H -o name,mountpoint -t filesystem');
@@ -283,6 +441,15 @@ function fetchDatasetMountpoints(): array
     return $list;
 }
 
+/**
+ * Return the dataset whose mount point contains a path.
+ *
+ * $datasets must be longest-mount-point first. The first mount point that equals the path, or is a parent of it, wins.
+ *
+ * @param string $path File or directory path.
+ * @param list<array{dataset: string, mountpoint: string}> $datasets Rows from fetchDatasetMountpoints().
+ * @return array{dataset: string, mountpoint: string}|null The matching row, or null.
+ */
 function classifyPathDataset(string $path, array $datasets): ?array
 {
     $p = rtrim($path, '/');
@@ -295,6 +462,14 @@ function classifyPathDataset(string $path, array $datasets): ?array
     return null;
 }
 
+/**
+ * Read a dataset recordsize in bytes.
+ *
+ * The command is zfs get -Hp -o value recordsize. A non-numeric value is treated as missing.
+ *
+ * @param string $dataset Dataset name. It is shell-escaped.
+ * @return int|null Recordsize in bytes, or null when the get fails.
+ */
 function getDatasetRecordsizeBytes(string $dataset): ?int
 {
     [$exit, $out] = runCmd('zfs get -Hp -o value recordsize ' . escapeshellarg($dataset));
@@ -306,6 +481,14 @@ function getDatasetRecordsizeBytes(string $dataset): ?int
 }
 
 
+/**
+ * Read a non-negative byte count from JSON.
+ *
+ * An int is accepted when it is zero or positive. A string is accepted only when it is all digits.
+ *
+ * @param mixed $value A JSON value parsed with JSON_BIGINT_AS_STRING, or a native int.
+ * @return int|null The byte count, or null.
+ */
 function jsonByteValue(mixed $value): ?int
 {
     if (is_int($value)) {
@@ -318,6 +501,14 @@ function jsonByteValue(mixed $value): ?int
 }
 
 
+/**
+ * Read free space, allocated space, fragmentation, and health for a pool.
+ *
+ * The command is zpool list -pj. Health falls back to zpool list -H -o health when the JSON has no known health word. Free space must be present.
+ *
+ * @param string $pool Pool name. It is shell-escaped.
+ * @return array{free: int, allocated: int|null, frag: int|null, health: string|null}|null Null when zpool fails or free space is missing.
+ */
 function getPoolSnapshot(string $pool): ?array
 {
     [$exit, $out] = runCmd('zpool list -pj ' . escapeshellarg($pool));
@@ -358,6 +549,14 @@ function getPoolSnapshot(string $pool): ?array
     return ['free' => $freeBytes, 'allocated' => $allocated, 'frag' => jsonPercentValue($fragRaw), 'health' => $health !== '' ? $health : null];
 }
 
+/**
+ * Read a percent from 0 to 100.
+ *
+ * An int or a digit string is accepted in that range. A string such as 12.5% is rounded to an int.
+ *
+ * @param mixed $value JSON fragmentation or a similar field.
+ * @return int|null Whole percent, or null.
+ */
 function jsonPercentValue(mixed $value): ?int
 {
     if (is_int($value) || (is_string($value) && preg_match('/^\d+$/', $value) === 1)) {
@@ -372,6 +571,15 @@ function jsonPercentValue(mixed $value): ?int
 }
 
 
+/**
+ * Return the pool that contains a path.
+ *
+ * The dataset comes from classifyPathDataset(). The pool is the text before the first slash.
+ *
+ * @param string $path File or directory path.
+ * @param list<array{dataset: string, mountpoint: string}> $datasets Rows from fetchDatasetMountpoints().
+ * @return string|null Pool name, or null when the path matches no dataset.
+ */
 function poolNameForPath(string $path, array $datasets): ?string
 {
     $ds = classifyPathDataset($path, $datasets);
@@ -382,6 +590,16 @@ function poolNameForPath(string $path, array $datasets): ?string
     return $pool !== '' ? $pool : null;
 }
 
+/**
+ * Save a pool's free and allocated bytes the first time this run sees the pool.
+ *
+ * A pool already present in $baseline is left unchanged. The row stores free, recorded_at, and allocated and frag when zpool reported them.
+ *
+ * @param array<string, array<string, int|string>> $baseline Pool rows for this run. Updated in place.
+ * @param string $pool Pool name.
+ * @param string $logPath Passed to logLine(), which discards it.
+ * @return void
+ */
 function recordFreeBaseline(array &$baseline, string $pool, string $logPath): void
 {
     if (isset($baseline[$pool]['free'])) {
@@ -407,6 +625,14 @@ function recordFreeBaseline(array &$baseline, string $pool, string $logPath): vo
     logLine($logPath, "free space baseline: pool {$pool} " . $allocNote . formatZfsSpace($snap['free']) . ' free' . $fragNote);
 }
 
+/**
+ * Format a byte count the way zfs prints sizes.
+ *
+ * Units run from B through E on a 1024 base, with two decimal places. A negative count is formatted with a leading minus.
+ *
+ * @param int $bytes Byte count.
+ * @return string A value such as 1.50G.
+ */
 function formatZfsSpace(int $bytes): string
 {
     if ($bytes < 0) {
@@ -424,6 +650,14 @@ function formatZfsSpace(int $bytes): string
 }
 
 
+/**
+ * Return the largest ashift sector size in a pool.
+ *
+ * ashift values come from zdb -C. The result is 2 raised to the largest ashift. An ashift outside 9 through 20, or a failed zdb, returns 4096.
+ *
+ * @param string $pool Pool name. It is shell-escaped.
+ * @return int Sector size in bytes.
+ */
 function getPoolAshiftSectorBytes(string $pool): int
 {
     [$exit, $out] = runCmd('zdb -C ' . escapeshellarg($pool));
@@ -450,6 +684,14 @@ function getPoolAshiftSectorBytes(string $pool): int
     return 2 ** $maxAshift;
 }
 
+/**
+ * Read the first raidz vdev in a pool.
+ *
+ * The command is zpool status -P. Columns are the member lines under that vdev, stopping at logs, cache, spares, special, dedup, another vdev, or the errors line. data_cols is width minus parity, and at least 1.
+ *
+ * @param string $pool Pool name. It is shell-escaped.
+ * @return array{parity: int, cols: int, data_cols: int}|null Null when the pool has no raidz vdev or zpool status fails.
+ */
 function detectRaidzGeometry(string $pool): ?array
 {
     [$exit, $out] = runCmd('zpool status -P ' . escapeshellarg($pool));
@@ -508,6 +750,16 @@ function detectRaidzGeometry(string $pool): ?array
     return null;
 }
 
+/**
+ * Choose the automatic minimum file size for one dataset.
+ *
+ * On raidz the size is recordsize times data columns times 1.5. Otherwise it is recordsize times 1.5.
+ * A missing recordsize uses 1 MiB. Integer division is used, so the result is a whole number of bytes.
+ *
+ * @param string $dataset Dataset name.
+ * @param string $logPath Passed to logLine(), which discards it.
+ * @return int Minimum size in bytes.
+ */
 function computeAutoMinSizeForDataset(string $dataset, string $logPath): int
 {
     $pool = explode('/', $dataset, 2)[0];
@@ -539,6 +791,18 @@ function computeAutoMinSizeForDataset(string $dataset, string $logPath): int
     return $auto;
 }
 
+/**
+ * Publish scan progress for the page.
+ *
+ * The file is /tmp/zfs.rewrite.scan.json. Unless $force is true, writes are at most two per second.
+ *
+ * @param int $files Eligible files found so far.
+ * @param int $bytes Total size of those files.
+ * @param string $path Path currently being visited. Empty at the start.
+ * @param int $size Size of that path, in bytes.
+ * @param bool $force True to write even when the last write was under half a second ago.
+ * @return void
+ */
 function writeScanProgress(int $files, int $bytes, string $path, int $size, bool $force = false): void
 {
     static $last = 0.0;
@@ -554,13 +818,121 @@ function writeScanProgress(int $files, int $bytes, string $path, int $size, bool
     @file_put_contents('/tmp/zfs.rewrite.scan.json', $payload, LOCK_EX);
 }
 
+/**
+ * Put eligible files into rewrite order.
+ *
+ * largest puts the biggest file first. oldest puts the earliest modification time first. A tie is broken by path.
+ * Modification times are dropped after sorting so the saved list stays path and size.
+ *
+ * @param list<array{path: string, size: int, mtime?: int}> $files Eligible files.
+ * @param string $order largest or oldest.
+ * @return list<array{path: string, size: int}> Files in rewrite order.
+ */
+function sortRewriteFiles(array $files, string $order): array
+{
+    if ($order === 'oldest') {
+        usort($files, static function (array $a, array $b): int {
+            $mtime = ((int)($a['mtime'] ?? 0)) <=> ((int)($b['mtime'] ?? 0));
+            if ($mtime !== 0) {
+                return $mtime;
+            }
+            return strcmp((string)$a['path'], (string)$b['path']);
+        });
+    } else {
+        usort($files, static function (array $a, array $b): int {
+            if ($a['size'] !== $b['size']) {
+                return $b['size'] <=> $a['size'];
+            }
+            return strcmp((string)$a['path'], (string)$b['path']);
+        });
+    }
+    foreach ($files as &$entry) {
+        unset($entry['mtime']);
+    }
+    unset($entry);
+    return $files;
+}
+
+/**
+ * Name the top-level folder that holds a file.
+ *
+ * A file directly in $root has an empty name. A file under $root/folderA, including files in nested folders, is named folderA.
+ *
+ * @param string $root Scan root, without a trailing slash.
+ * @param string $path Absolute file path.
+ * @return string Top-level folder name, or an empty string for a file in the root.
+ */
+function rewriteFolderKey(string $root, string $path): string
+{
+    $prefix = rtrim($root, '/') . '/';
+    if (!str_starts_with($path, $prefix)) {
+        return '';
+    }
+    $rest = substr($path, strlen($prefix));
+    $slash = strpos($rest, '/');
+    if ($slash === false) {
+        return '';
+    }
+    return substr($rest, 0, $slash);
+}
+
+/**
+ * Apply the rewrite order to the whole tree or to each top-level folder.
+ *
+ * tree sorts every file together. folder sorts the files inside each top-level folder, then appends that folder before the next one. Folder blocks follow path order. Files that sit directly in the root are their own first block.
+ *
+ * @param list<array{path: string, size: int, mtime?: int}> $files Eligible files.
+ * @param string $order largest or oldest.
+ * @param string $scope tree or folder.
+ * @param string $root Scan root.
+ * @return list<array{path: string, size: int}> Files in rewrite order.
+ */
+function sortRewriteScope(array $files, string $order, string $scope, string $root): array
+{
+    if ($scope !== 'folder') {
+        return sortRewriteFiles($files, $order);
+    }
+    $groups = [];
+    foreach ($files as $entry) {
+        $groups[rewriteFolderKey($root, (string)$entry['path'])][] = $entry;
+    }
+    $keys = array_keys($groups);
+    sort($keys, SORT_STRING);
+    $sorted = [];
+    foreach ($keys as $key) {
+        foreach (sortRewriteFiles($groups[$key], $order) as $entry) {
+            $sorted[] = $entry;
+        }
+    }
+    return $sorted;
+}
+
+/**
+ * Walk the tree once and return the files to rewrite.
+ *
+ * In auto mode each file is compared with the threshold of its own dataset. A path with no dataset uses 1 MiB.
+ * A fixed minimum uses $manualMinSize for every file.
+ * The stop file is checked every 100 directory entries. $order chooses largest-first or oldest-first. $scope applies that order to the whole tree or to each top-level folder.
+ *
+ * @param string $root Directory to walk.
+ * @param bool $autoMode True when the minimum size is auto.
+ * @param int $manualMinSize Byte threshold used when $autoMode is false.
+ * @param string $logPath Passed to logLine(), which discards it.
+ * @param array<string, int> $datasetMinSizeOut Filled with each dataset's computed threshold. Updated in place.
+ * @param string $stopRequestPath Stop file checked during the walk.
+ * @param string $order largest or oldest. Defaults to largest.
+ * @param string $scope tree or folder. Defaults to tree.
+ * @return list<array{path: string, size: int}> Eligible files in rewrite order.
+ */
 function buildGlobalFileList(
     string $root,
     bool $autoMode,
     int $manualMinSize,
     string $logPath,
     array &$datasetMinSizeOut,
-    string $stopRequestPath
+    string $stopRequestPath,
+    string $order = 'largest',
+    string $scope = 'tree'
 ): array {
     $datasets = $autoMode ? fetchDatasetMountpoints() : [];
     $datasetMinSize = [];
@@ -622,19 +994,18 @@ function buildGlobalFileList(
         $lastPath = $path;
         $lastSize = $size;
         if ($size >= $threshold) {
-            $files[] = ['path' => $path, 'size' => $size];
+            $entry = ['path' => $path, 'size' => $size];
+            if ($order === 'oldest') {
+                $entry['mtime'] = (int)$f->getMTime();
+            }
+            $files[] = $entry;
             $eligible++;
             $eligibleBytes += $size;
         }
         writeScanProgress($eligible, $eligibleBytes, $lastPath, $lastSize);
     }
 
-    usort($files, static function (array $a, array $b): int {
-        if ($a['size'] !== $b['size']) {
-            return $b['size'] <=> $a['size'];
-        }
-        return strcmp($a['path'], $b['path']);
-    });
+    $files = sortRewriteScope($files, $order, $scope, $root);
 
     $datasetMinSizeOut = $datasetMinSize;
     writeScanProgress($eligible, $eligibleBytes, $lastPath, $lastSize, true);
@@ -642,15 +1013,38 @@ function buildGlobalFileList(
     return $files;
 }
 
+/**
+ * Build the shell command that rewrites one file.
+ *
+ * The command cds into the parent directory and runs zfs rewrite -v on the file name.
+ * --physical adds -P, which keeps each block's original birth time.
+ * The file name follows -- so a name that starts with a dash is still a file.
+ *
+ * @param string $path Absolute file path.
+ * @param bool $physical True to pass -P.
+ * @return string A sh -c command with the inner command quoted.
+ */
 function buildFileRewriteCommand(string $path, bool $physical): string
 {
     $dir = dirname($path);
     $file = basename($path);
-    $rewrite = $physical ? 'zfs rewrite -v -P -- ' : 'zfs rewrite -v -- ';
+    $flags = '-v';
+    if ($physical) {
+        $flags .= ' -P';
+    }
+    $rewrite = 'zfs rewrite ' . $flags . ' -- ';
     $inner = 'cd ' . escapeshellarg($dir) . ' && ' . $rewrite . escapeshellarg($file);
     return 'sh -c ' . escapeshellarg($inner);
 }
 
+/**
+ * Build cumulative sizes for a file list.
+ *
+ * Index 0 is 0. Index n is the total size of the first n files. A next_index can then select bytes done and bytes remaining.
+ *
+ * @param list<array{size?: int}> $files Files in rewrite order.
+ * @return list<int> One more entry than the file count.
+ */
 function bytePrefix(array $files): array
 {
     $prefix = [0];
@@ -662,6 +1056,19 @@ function bytePrefix(array $files): array
     return $prefix;
 }
 
+/**
+ * Estimate how many seconds the rest of the run will take.
+ *
+ * Bytes done are the prefix from $startIndex to $fileIndex. Bytes left are the prefix from $fileIndex to the end.
+ * The rate is bytes done divided by the seconds since $startedAt, with a floor of one second.
+ * Null is returned when nothing has finished in this run, nothing remains, or an index is out of range.
+ *
+ * @param int $startedAt Unix time when this run started.
+ * @param list<int> $prefix Cumulative sizes from bytePrefix().
+ * @param int $startIndex First file index of this run.
+ * @param int $fileIndex Next file index. Bytes before it count as done.
+ * @return int|null Estimated seconds remaining, or null.
+ */
 function etaSeconds(int $startedAt, array $prefix, int $startIndex, int $fileIndex): ?int
 {
     $count = count($prefix) - 1;
@@ -759,11 +1166,13 @@ try {
     if (!$canResume) {
         logLine($logPath, "Scanning tree under {$realRoot}");
         $datasetMinSize = [];
-        $files = buildGlobalFileList($realRoot, $autoMode, $manualMinSize, $logPath, $datasetMinSize, $stopRequestPath);
+        $files = buildGlobalFileList($realRoot, $autoMode, $manualMinSize, $logPath, $datasetMinSize, $stopRequestPath, $order, $orderScope);
 
         $snapshot = [
             'root' => $realRoot,
             'created_at' => nowIso(),
+            'order' => $order,
+            'order_scope' => $orderScope,
             'min_size_mode' => $autoMode ? 'auto' : 'manual',
             'manual_min_size_bytes' => $autoMode ? null : $manualMinSize,
             'dataset_min_size' => $datasetMinSize,
@@ -781,13 +1190,17 @@ try {
             'total' => count($files),
             'last_path' => null,
             'last_error' => null,
+            'errors' => [],
             'min_size_mode' => $autoMode ? 'auto' : 'manual',
             'free_baseline' => $freeBaseline,
             'starting_dataset' => $startDataset,
         ];
         saveJsonFile($statePath, $state);
+        saveRewriteErrors($statePath, []);
         @unlink('/tmp/zfs.rewrite.scan.json');
-        logLine($logPath, "Snapshot written: " . count($files) . " files (largest first)");
+        $orderLabel = $order === 'oldest' ? 'oldest to newest' : 'largest to smallest';
+        $scopeLabel = $orderScope === 'folder' ? 'individual folders' : 'entire tree';
+        logLine($logPath, "Snapshot written: " . count($files) . " files ({$orderLabel}, {$scopeLabel})");
     } else {
         $files = $snapshot['files'];
         logLine(
@@ -823,6 +1236,14 @@ try {
         logLine($logPath, "Sleep between files: {$sleepMs}ms");
     }
 
+    if (!isset($state['errors']) || !is_array($state['errors'])) {
+        $state['errors'] = [];
+        if (is_array($state['last_error'] ?? null) && isset($state['last_error']['path'])) {
+            $state['errors'][] = $state['last_error'];
+        }
+    }
+    saveRewriteErrors($statePath, $state['errors']);
+
     $bytePrefix = bytePrefix($files);
     $runStartedAt = time();
     $runStartIndex = $nextIndex;
@@ -854,12 +1275,15 @@ try {
         if ($exitCode !== 0) {
             $failed++;
             logLine($logPath, "  -> FAILED (exit {$exitCode})");
-            $state['last_error'] = [
+            $error = [
                 'at' => nowIso(),
                 'index' => $i,
                 'path' => $path,
                 'exit_code' => $exitCode,
             ];
+            $state['errors'][] = $error;
+            $state['last_error'] = $error;
+            saveRewriteErrors($statePath, $state['errors']);
         } else {
             $completed++;
             logLine($logPath, "  -> OK");

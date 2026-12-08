@@ -8,4 +8,5 @@
 # Licenced under GPLv2           #
 #                                #
 ##################################
+# The array is stopping. Ask the rewrite to exit after the current file.
 php /usr/local/emhttp/plugins/zfs.rewrite/scripts/control.php --array-stop

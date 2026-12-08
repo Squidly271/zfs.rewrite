@@ -10,6 +10,9 @@
 ##################################
 declare(strict_types=1);
 
+// Shared helpers for the page, the status publisher, and resume.
+// Settings, progress files, pool numbers, and the status object live here.
+// The rewrite script does not include this file.
 const ZR_DATA = '/mnt/user/appdata/zfsrewrite';
 const ZR_BOOT_DIR = '/boot/config/plugins/zfs.rewrite';
 const ZR_LIVE = '/tmp/zfs.rewrite';
@@ -30,23 +33,47 @@ const ZR_PUBLISH_PID = '/var/run/zfs.rewrite-publish.pid';
 const ZR_PUBLISH_SCRIPT = ZR_PLUGIN_ROOT . '/scripts/zfs-rewrite-publish.php';
 const ZR_PUBLISH_CHANNEL = 'zfsrewrite';
 
+/**
+ * Return true when the Unraid array state is Started.
+ *
+ * Reads fsState from /var/local/emhttp/var.ini. Any other state, including a missing file, is false.
+ *
+ * @return bool True only when fsState is Started.
+ */
 function zr_array_started(): bool
 {
     $var = @parse_ini_file('/var/local/emhttp/var.ini');
     return is_array($var) && (($var['fsState'] ?? '') === 'Started');
 }
 
+/**
+ * Return the settings used when a key is missing from the config files.
+ *
+ * The keys are root, min_size, sleep_ms, physical, order, order_scope, and auto_resume. root is empty until a path is chosen. physical defaults to yes. order defaults to largest. order_scope defaults to tree. auto_resume defaults to no.
+ *
+ * @return array<string, string> Default settings.
+ */
 function zr_defaults(): array
 {
     return [
-        'root' => '/mnt/storage',
+        'root' => '',
         'min_size' => 'auto',
         'sleep_ms' => '0',
         'physical' => 'yes',
+        'order' => 'largest',
+        'order_scope' => 'tree',
         'auto_resume' => 'no',
     ];
 }
 
+/**
+ * Read one ini file.
+ *
+ * A missing, unreadable, or non-ini file returns an empty array. The caller decides which keys to keep.
+ *
+ * @param string $path Absolute path of the ini file.
+ * @return array<string, string> Parsed keys, or an empty array.
+ */
 function zr_parse_cfg(string $path): array
 {
     if (!is_file($path)) {
@@ -56,6 +83,14 @@ function zr_parse_cfg(string $path): array
     return is_array($parsed) ? $parsed : [];
 }
 
+/**
+ * Read the saved settings.
+ *
+ * Start from zr_defaults(). Apply the flash file, then let the appdata file override the same keys.
+ * Only string values for known keys are copied.
+ *
+ * @return array<string, string> The merged settings.
+ */
 function zr_read_cfg(): array
 {
     $cfg = zr_defaults();
@@ -71,6 +106,14 @@ function zr_read_cfg(): array
     return $cfg;
 }
 
+/**
+ * Create a directory when it is missing.
+ *
+ * The mode is 0775. A directory that already exists counts as success.
+ *
+ * @param string $dir Absolute directory path.
+ * @return bool True when the directory exists afterwards.
+ */
 function zr_ensure_dir(string $dir): bool
 {
     if (is_dir($dir)) {
@@ -79,11 +122,28 @@ function zr_ensure_dir(string $dir): bool
     return mkdir($dir, 0775, true) || is_dir($dir);
 }
 
+/**
+ * Quote a value so it can be stored as one ini line.
+ *
+ * Backslashes and double quotes inside the value are escaped.
+ *
+ * @param string $value Raw setting value.
+ * @return string The value wrapped in double quotes.
+ */
 function zr_ini_quote(string $value): string
 {
     return '"' . str_replace(['\\', '"'], ['\\\\', '\\"'], $value) . '"';
 }
 
+/**
+ * Write the settings.
+ *
+ * The flash file is always written. The appdata file is written only when the array is Started.
+ * Unknown keys are dropped. Each known key is quoted with zr_ini_quote().
+ *
+ * @param array<string, string> $cfg Settings to store.
+ * @return void
+ */
 function zr_write_cfg(array $cfg): void
 {
     $body = '';
@@ -98,6 +158,35 @@ function zr_write_cfg(array $cfg): void
     }
 }
 
+/**
+ * Store whether an array start should resume an unfinished run.
+ *
+ * Only auto_resume changes. The other saved settings stay as they are. yes resumes. no leaves the run where it is.
+ *
+ * @param string $value yes or no. Letter case is ignored.
+ * @return array{ok: bool, auto_resume?: string, error?: string} ok is false when the value is not yes or no.
+ */
+function zr_set_auto_resume(string $value): array
+{
+    $auto = zr_yes_no($value);
+    if ($auto === null) {
+        return ['ok' => false, 'error' => 'Choose yes or no for resume when the array starts.'];
+    }
+    $cfg = zr_read_cfg();
+    $cfg['auto_resume'] = $auto;
+    zr_write_cfg($cfg);
+    return ['ok' => true, 'auto_resume' => $auto];
+}
+
+/**
+ * Accept a path that is safe to treat as a rewrite root.
+ *
+ * The path must start with /mnt/, be at most 512 characters, and contain no NUL, newline, parent-directory traversal, or shell characters.
+ * This check does not look at the filesystem.
+ *
+ * @param string $root Candidate path. Surrounding whitespace is ignored.
+ * @return string|null The trimmed path, or null when it is rejected.
+ */
 function zr_root_syntax(string $root): ?string
 {
     $root = trim($root);
@@ -119,6 +208,15 @@ function zr_root_syntax(string $root): ?string
     return $root;
 }
 
+/**
+ * Validate a rewrite root.
+ *
+ * The syntax rules come from zr_root_syntax(). When $mustExist is true, the path must also be a real directory that still sits under /mnt/.
+ *
+ * @param string $root Candidate path.
+ * @param bool $mustExist True when the directory has to exist now.
+ * @return string|null The accepted path, or null.
+ */
 function zr_valid_root(string $root, bool $mustExist): ?string
 {
     $syntax = zr_root_syntax($root);
@@ -138,6 +236,14 @@ function zr_valid_root(string $root, bool $mustExist): ?string
     return $real;
 }
 
+/**
+ * Describe a path that zfs rewrite cannot use.
+ *
+ * A user share (/mnt/user or below) and an array disk mount (/mnt/diskN) get a warning. Any other path returns an empty string.
+ *
+ * @param string $root Path to check.
+ * @return string Warning text, or an empty string.
+ */
 function zr_root_warning(string $root): string
 {
     if ($root === '/mnt/user' || str_starts_with($root, '/mnt/user/')) {
@@ -149,6 +255,14 @@ function zr_root_warning(string $root): string
     return '';
 }
 
+/**
+ * Accept a minimum file size.
+ *
+ * auto is accepted as written. A number may be followed by B, K, KB, M, MB, G, GB, T, TB, P, or PB. The unit is returned in upper case.
+ *
+ * @param string $value Form value, such as auto or 1M.
+ * @return string|null The normalized size, or null when it is not a size.
+ */
 function zr_valid_min_size(string $value): ?string
 {
     $value = trim($value);
@@ -168,6 +282,14 @@ function zr_valid_min_size(string $value): ?string
     return $m[1] . $unit;
 }
 
+/**
+ * Accept a pause between files.
+ *
+ * The value must be a whole number of milliseconds from 0 through 3600000. A decimal is rejected.
+ *
+ * @param string $value Form value.
+ * @return int|null Milliseconds, or null when the value is rejected.
+ */
 function zr_valid_sleep(string $value): ?int
 {
     if (!preg_match('/^\d+$/', trim($value))) {
@@ -180,6 +302,14 @@ function zr_valid_sleep(string $value): ?int
     return $sleep;
 }
 
+/**
+ * Accept a yes or no setting.
+ *
+ * Letter case is ignored. Anything other than yes or no is rejected.
+ *
+ * @param string $value Form value.
+ * @return string|null Lower-case yes or no, or null.
+ */
 function zr_yes_no(string $value): ?string
 {
     $value = strtolower(trim($value));
@@ -189,11 +319,58 @@ function zr_yes_no(string $value): ?string
     return null;
 }
 
+/**
+ * Accept a rewrite order.
+ *
+ * largest rewrites the biggest files first. oldest rewrites the oldest files first. Letter case is ignored.
+ *
+ * @param string $value Form value.
+ * @return string|null largest or oldest, or null when the value is rejected.
+ */
+function zr_valid_order(string $value): ?string
+{
+    $value = strtolower(trim($value));
+    if ($value === 'largest' || $value === 'oldest') {
+        return $value;
+    }
+    return null;
+}
+
+/**
+ * Accept where the rewrite order is applied.
+ *
+ * tree sorts the whole file list together. folder sorts each top-level folder on its own and keeps that folder as one block. Letter case is ignored.
+ *
+ * @param string $value Form value.
+ * @return string|null tree or folder, or null when the value is rejected.
+ */
+function zr_valid_order_scope(string $value): ?string
+{
+    $value = strtolower(trim($value));
+    if ($value === 'tree' || $value === 'folder') {
+        return $value;
+    }
+    return null;
+}
+
+/**
+ * Turn a form post into settings.
+ *
+ * root may be __custom__, in which case root_custom is used. min_size may be custom, in which case min_size_custom is used.
+ * The first invalid field stops the check and becomes the returned error string.
+ *
+ * @param array<string, mixed> $in Posted fields.
+ * @param bool $mustExist True when the root directory must exist. Start uses true. Save uses true only while the array is started.
+ * @return array<string, string>|string Settings on success, or an error string.
+ */
 function zr_normalize_cfg(array $in, bool $mustExist): array|string
 {
     $rootIn = trim((string)($in['root'] ?? ''));
     if ($rootIn === '__custom__') {
         $rootIn = trim((string)($in['root_custom'] ?? ''));
+    }
+    if ($rootIn === '') {
+        return 'Choose a root path.';
     }
     $root = zr_valid_root($rootIn, $mustExist);
     if ($root === null) {
@@ -217,6 +394,14 @@ function zr_normalize_cfg(array $in, bool $mustExist): array|string
     if ($physical === null) {
         return 'Choose yes or no for physical rewrite.';
     }
+    $order = zr_valid_order((string)($in['order'] ?? 'largest'));
+    if ($order === null) {
+        return 'Choose largest to smallest, or oldest to newest.';
+    }
+    $scope = zr_valid_order_scope((string)($in['order_scope'] ?? 'tree'));
+    if ($scope === null) {
+        return 'Choose the entire tree, or individual folders.';
+    }
     $auto = zr_yes_no((string)($in['auto_resume'] ?? 'no'));
     if ($auto === null) {
         return 'Choose yes or no for resume when the array starts.';
@@ -226,10 +411,20 @@ function zr_normalize_cfg(array $in, bool $mustExist): array|string
         'min_size' => $min,
         'sleep_ms' => (string)$sleep,
         'physical' => $physical,
+        'order' => $order,
+        'order_scope' => $scope,
         'auto_resume' => $auto,
     ];
 }
 
+/**
+ * Read a JSON object from a file.
+ *
+ * Files larger than 1 MiB are refused so a file-list snapshot is never loaded by mistake. A missing file, empty file, or non-object returns an empty array.
+ *
+ * @param string $path Absolute path.
+ * @return array<string, mixed> Decoded object, or an empty array.
+ */
 function zr_read_json(string $path): array
 {
     if (!is_file($path)) {
@@ -247,6 +442,14 @@ function zr_read_json(string $path): array
     return is_array($data) ? $data : [];
 }
 
+/**
+ * Report whether a pid is the rewrite script.
+ *
+ * The command line must contain zfs-rewrite.php or zfs.rewrite/scripts/start.sh. Pid 0, pid 1, and a dead pid are false.
+ *
+ * @param int $pid Process id from the pid file or the lock file.
+ * @return bool True when that process is the rewrite.
+ */
 function zr_is_ours(int $pid): bool
 {
     if ($pid <= 1 || !@is_dir('/proc/' . $pid)) {
@@ -257,6 +460,13 @@ function zr_is_ours(int $pid): bool
     return str_contains($cmd, 'zfs-rewrite.php') || str_contains($cmd, 'zfs.rewrite/scripts/start.sh');
 }
 
+/**
+ * Read the pid saved for the status publisher.
+ *
+ * The file is /var/run/zfs.rewrite-publish.pid. A missing or unreadable file returns 0.
+ *
+ * @return int Saved pid, or 0.
+ */
 function zr_publish_pid_read(): int
 {
     $raw = @file_get_contents(ZR_PUBLISH_PID);
@@ -266,6 +476,14 @@ function zr_publish_pid_read(): int
     return (int)trim($raw);
 }
 
+/**
+ * Replace the publisher pid file.
+ *
+ * The pid is written to a temp file in the same directory and then renamed, so a reader does not see a partial value.
+ *
+ * @param int $pid Process id to store.
+ * @return void
+ */
 function zr_publish_write_pid(int $pid): void
 {
     $tmp = ZR_PUBLISH_PID . '.' . $pid;
@@ -275,6 +493,14 @@ function zr_publish_write_pid(int $pid): void
     rename($tmp, ZR_PUBLISH_PID);
 }
 
+/**
+ * Report whether a pid is the status publisher.
+ *
+ * The command line must contain zfs-rewrite-publish.php, and /proc for that pid must exist.
+ *
+ * @param int $pid Process id to test.
+ * @return bool True when that process is the publisher.
+ */
 function zr_publish_is_pid(int $pid): bool
 {
     if ($pid <= 1 || !@is_dir('/proc/' . $pid)) {
@@ -284,11 +510,26 @@ function zr_publish_is_pid(int $pid): bool
     return str_contains($cmd, 'zfs-rewrite-publish.php');
 }
 
+/**
+ * Report whether the saved publisher pid is still the publisher.
+ *
+ * A stale pid file whose process has exited returns false, so a new publisher may be started.
+ *
+ * @return bool True when the publisher process is alive.
+ */
 function zr_publish_running(): bool
 {
     return zr_publish_is_pid(zr_publish_pid_read());
 }
 
+/**
+ * Decide whether this process is the publisher that should continue.
+ *
+ * A matching pid keeps going. A different saved pid means a newer publisher owns the file, so this process must exit.
+ * A missing, empty, or zero pid is claimed by writing this process id.
+ *
+ * @return bool True to keep publishing. False to exit without removing the other pid.
+ */
 function zr_publish_claim(): bool
 {
     $mine = getmypid();
@@ -303,6 +544,13 @@ function zr_publish_claim(): bool
     return true;
 }
 
+/**
+ * Remove the publisher pid file on the way out.
+ *
+ * The file is removed only when it still names this process. A newer publisher's pid is left in place.
+ *
+ * @return void
+ */
 function zr_publish_release(): void
 {
     if (zr_publish_pid_read() === getmypid()) {
@@ -310,6 +558,14 @@ function zr_publish_release(): void
     }
 }
 
+/**
+ * Start the status publisher when it is not already running.
+ *
+ * The script is launched with setsid and nohup, so it outlives this request.
+ * This function does not wait for the first published message.
+ *
+ * @return array{ok: bool, running: bool} running is true when a publisher was already alive.
+ */
 function zr_publish_start(): array
 {
     if (zr_publish_running()) {
@@ -321,11 +577,27 @@ function zr_publish_start(): array
     return ['ok' => true, 'running' => false];
 }
 
+/**
+ * Return the progress file names.
+ *
+ * The names are zfs-rewrite-state.json, zfs-rewrite-state.files.json, and zfs-rewrite-errors.json. Callers join them onto the flash, appdata, or /tmp directory.
+ *
+ * @return list<string> The state name, the file-list snapshot name, then the error-list name.
+ */
 function zr_progress_names(): array
 {
-    return ['zfs-rewrite-state.json', 'zfs-rewrite-state.files.json'];
+    return ['zfs-rewrite-state.json', 'zfs-rewrite-state.files.json', 'zfs-rewrite-errors.json'];
 }
 
+/**
+ * Copy a file by writing beside the destination and then renaming.
+ *
+ * The destination directory is created at mode 0755 when needed. A missing source returns false and does not remove the destination.
+ *
+ * @param string $src File to copy.
+ * @param string $dest Final path.
+ * @return bool True when the rename landed.
+ */
 function zr_copy_file(string $src, string $dest): bool
 {
     if (!is_file($src)) {
@@ -343,6 +615,13 @@ function zr_copy_file(string $src, string $dest): bool
     return @rename($tmp, $dest);
 }
 
+/**
+ * Move an older progress pair onto the flash.
+ *
+ * Each file is copied from appdata only when the flash copy is missing. Leftover zfs-rewrite.log and progress.log files under appdata are removed.
+ *
+ * @return void
+ */
 function zr_migrate_saved_progress(): void
 {
     if (!is_dir(ZR_BOOT_DIR) && !@mkdir(ZR_BOOT_DIR, 0755, true) && !is_dir(ZR_BOOT_DIR)) {
@@ -360,6 +639,13 @@ function zr_migrate_saved_progress(): void
     }
 }
 
+/**
+ * Copy the saved progress pair into /tmp.
+ *
+ * The flash copies are staged so a new run can continue from them. A missing flash file is skipped.
+ *
+ * @return void
+ */
 function zr_stage_live_progress(): void
 {
     zr_migrate_saved_progress();
@@ -374,6 +660,13 @@ function zr_stage_live_progress(): void
     }
 }
 
+/**
+ * Delete the progress pair everywhere it is stored.
+ *
+ * The state file and the file-list snapshot are removed from the flash, from /tmp, and from appdata.
+ *
+ * @return void
+ */
 function zr_clear_saved_progress(): void
 {
     foreach (zr_progress_names() as $name) {
@@ -383,6 +676,13 @@ function zr_clear_saved_progress(): void
     }
 }
 
+/**
+ * Load the progress state that survives a reboot.
+ *
+ * The flash state is preferred. When it is missing, the older appdata state is read. Both misses return an empty array.
+ *
+ * @return array<string, mixed> Decoded state object.
+ */
 function zr_load_saved_state(): array
 {
     zr_migrate_saved_progress();
@@ -392,6 +692,14 @@ function zr_load_saved_state(): array
     return zr_read_json(ZR_DATA . '/zfs-rewrite-state.json');
 }
 
+/**
+ * Choose which state file the page should read.
+ *
+ * A running rewrite uses the live file under /tmp when that file exists. Otherwise the flash copy is used, then the older appdata copy.
+ *
+ * @param bool $running True when zr_running() says the rewrite process is alive.
+ * @return string Absolute path of the state file to read.
+ */
 function zr_status_state_path(bool $running): string
 {
     $live = ZR_LIVE . '/zfs-rewrite-state.json';
@@ -406,6 +714,14 @@ function zr_status_state_path(bool $running): string
     return is_file($legacy) ? $legacy : ZR_STATE;
 }
 
+/**
+ * Find the live rewrite process.
+ *
+ * The pid file is checked first, then the lock file. Older copies of both files under appdata are checked after that.
+ * A pid counts only when zr_is_ours() accepts it.
+ *
+ * @return array{running: bool, pid: int} pid is 0 when nothing is running.
+ */
 function zr_running(): array
 {
     $pid = 0;
@@ -439,6 +755,13 @@ function zr_running(): array
     return ['running' => true, 'pid' => $pid];
 }
 
+/**
+ * Read why a stop was requested.
+ *
+ * The file is /tmp/zfs.rewrite.stop. The stored word user or array is returned as-is. Any other contents, including an empty file, count as user. A missing file returns an empty string.
+ *
+ * @return string user, array, or an empty string.
+ */
 function zr_stop_reason(): string
 {
     if (!is_file(ZR_STOP)) {
@@ -448,11 +771,29 @@ function zr_stop_reason(): string
     return $reason === 'user' || $reason === 'array' ? $reason : 'user';
 }
 
+/**
+ * Write one line to the system log.
+ *
+ * The logger tag is zfs.rewrite. Failure to log is ignored.
+ *
+ * @param string $message Text to log. It is passed as one argument.
+ * @return void
+ */
 function zr_syslog(string $message): void
 {
     @exec('logger -t zfs.rewrite -- ' . escapeshellarg($message));
 }
 
+/**
+ * Ask the rewrite to exit after the current file.
+ *
+ * The request is a small file. The running zfs rewrite command is not killed.
+ * An array stop does not replace a stop the user already requested.
+ * An array stop while nothing is running is success. A user stop while nothing is running is an error.
+ *
+ * @param string $reason user for the page, or array for array shutdown.
+ * @return array{ok: bool, error?: string, running?: bool, phase?: string} phase is stopping when a request was recorded.
+ */
 function zr_request_stop(string $reason): array
 {
     if ($reason !== 'user' && $reason !== 'array') {
@@ -477,6 +818,16 @@ function zr_request_stop(string $reason): array
     return ['ok' => true, 'running' => true, 'phase' => 'stopping'];
 }
 
+/**
+ * Return the last lines of a file.
+ *
+ * Reading starts at most $maxBytes before the end. When that window is not the start of the file, the first partial line is dropped.
+ *
+ * @param string $path File to read.
+ * @param int $lines How many trailing lines to keep.
+ * @param int $maxBytes Most bytes to read from the end. Defaults to 65536.
+ * @return string The kept lines joined by newlines, or an empty string.
+ */
 function zr_tail(string $path, int $lines, int $maxBytes = 65536): string
 {
     if (!is_file($path)) {
@@ -513,6 +864,13 @@ function zr_tail(string $path, int $lines, int $maxBytes = 65536): string
     return implode("\n", $all);
 }
 
+/**
+ * Find the zfs binary.
+ *
+ * /usr/sbin/zfs is tried first, then /usr/bin/zfs.
+ *
+ * @return string|null Executable path, or null when neither is installed.
+ */
 function zr_zfs_bin(): ?string
 {
     foreach (['/usr/sbin/zfs', '/usr/bin/zfs'] as $bin) {
@@ -523,6 +881,13 @@ function zr_zfs_bin(): ?string
     return null;
 }
 
+/**
+ * List ZFS filesystems mounted under /mnt.
+ *
+ * Datasets whose mount point is -, legacy, none, or empty are skipped. The list is sorted by mount point.
+ *
+ * @return list<array{dataset: string, mountpoint: string}> One row per filesystem.
+ */
 function zr_mountpoints(): array
 {
     $bin = zr_zfs_bin();
@@ -554,6 +919,108 @@ function zr_mountpoints(): array
     return $list;
 }
 
+/**
+ * List the ZFS volumes a path may be chosen from.
+ *
+ * A volume is a mounted filesystem that is not inside another mounted filesystem. Nested datasets stay inside their volume and are reached by browsing that volume.
+ * Pass the mount points already collected for the page to avoid a second zfs list. With no list, the mounts are read again.
+ *
+ * @param list<string>|null $mounts Mount points from zr_mountpoints(). Null reads them.
+ * @return list<string> Volume mount points, sorted, without a trailing slash.
+ */
+function zr_zfs_volumes(?array $mounts = null): array
+{
+    static $cached = null;
+    $read = $mounts === null;
+    if ($read && is_array($cached)) {
+        return $cached;
+    }
+    if ($read) {
+        $mounts = array_column(zr_mountpoints(), 'mountpoint');
+    }
+    $clean = [];
+    foreach ($mounts as $mount) {
+        if (!is_string($mount)) {
+            continue;
+        }
+        $mount = rtrim($mount, '/');
+        if ($mount !== '') {
+            $clean[$mount] = $mount;
+        }
+    }
+    $tops = [];
+    foreach ($clean as $mount) {
+        $nested = false;
+        foreach ($clean as $other) {
+            if ($other !== $mount && str_starts_with($mount, $other . '/')) {
+                $nested = true;
+                break;
+            }
+        }
+        if (!$nested) {
+            $tops[] = $mount;
+        }
+    }
+    sort($tops, SORT_STRING);
+    if ($read) {
+        $cached = $tops;
+    }
+    return $tops;
+}
+
+/**
+ * Resolve a directory the picker is allowed to show.
+ *
+ * / and /mnt are the picker root, where the volumes are listed. They are not a folder that can be chosen.
+ * Any other path must be a real directory on or under a volume. .. is folded before the check. A symlink whose target leaves the volume is rejected.
+ *
+ * @param string $path Requested directory.
+ * @return string|null /mnt for the picker root, the real directory when it is on a volume, or null when it is refused.
+ */
+function zr_browse_dir(string $path): ?string
+{
+    $parts = [];
+    foreach (explode('/', str_replace('\\', '/', $path)) as $part) {
+        if ($part === '' || $part === '.') {
+            continue;
+        }
+        if ($part === '..') {
+            array_pop($parts);
+            continue;
+        }
+        $parts[] = $part;
+    }
+    $canon = '/' . implode('/', $parts);
+    if ($canon === '/' || $canon === '/mnt') {
+        return '/mnt';
+    }
+    $real = realpath($canon);
+    if ($real === false || !is_dir($real)) {
+        return null;
+    }
+    foreach (zr_zfs_volumes() as $volume) {
+        $root = realpath($volume);
+        if ($root === false) {
+            continue;
+        }
+        if ($real === $root || str_starts_with($real, $root . '/')) {
+            return $real;
+        }
+    }
+    return null;
+}
+
+/**
+ * Start a rewrite in the background.
+ *
+ * The array must be Started, no rewrite may already be running, and the root must be an existing directory whose pool is not DEGRADED.
+ * A reset deletes saved progress and the script scans again. Otherwise the saved progress is staged into /tmp and the script continues from next_index when the root matches.
+ * The process is started with setsid and nohup. This function waits up to about three seconds for the rewrite pid file to appear.
+ *
+ * @param array<string, string> $cfg Normalized settings.
+ * @param bool $reset True to discard saved progress and scan again.
+ * @return array{ok: bool, error?: string, pid?: int} pid is present only on success.
+ */
 function zr_launch(array $cfg, bool $reset): array
 {
     if (!zr_array_started()) {
@@ -584,6 +1051,14 @@ function zr_launch(array $cfg, bool $reset): array
     if ($physical === null) {
         return ['ok' => false, 'error' => 'Choose yes or no for physical rewrite.'];
     }
+    $order = zr_valid_order((string)($cfg['order'] ?? 'largest'));
+    if ($order === null) {
+        return ['ok' => false, 'error' => 'Choose largest to smallest, or oldest to newest.'];
+    }
+    $scope = zr_valid_order_scope((string)($cfg['order_scope'] ?? 'tree'));
+    if ($scope === null) {
+        return ['ok' => false, 'error' => 'Choose the entire tree, or individual folders.'];
+    }
     if (!zr_ensure_dir(ZR_LIVE)) {
         return ['ok' => false, 'error' => 'Could not create /tmp/zfs.rewrite.'];
     }
@@ -605,6 +1080,8 @@ function zr_launch(array $cfg, bool $reset): array
         'min_size' => $min,
         'sleep_ms' => $sleep,
         'physical' => $physical === 'yes',
+        'order' => $order,
+        'order_scope' => $scope,
         'reset' => $reset,
     ];
     file_put_contents(ZR_RUN, json_encode($run, JSON_UNESCAPED_SLASHES) . "\n", LOCK_EX);
@@ -616,6 +1093,8 @@ function zr_launch(array $cfg, bool $reset): array
         '--lock=' . ZR_LOCK,
         '--sleep-ms=' . (string)$sleep,
         '--min-size=' . $min,
+        '--order=' . $order,
+        '--order-scope=' . $scope,
     ];
     if ($physical === 'yes') {
         $args[] = '--physical';
@@ -648,6 +1127,15 @@ function zr_launch(array $cfg, bool $reset): array
     return ['ok' => true, 'pid' => $pid];
 }
 
+/**
+ * Format a byte count as K, M, G, or T.
+ *
+ * The base is 1024. A negative count is formatted with a leading minus. When rounding would show 1024 of a unit below T, the next unit is used.
+ *
+ * @param int $bytes Byte count. Negative values are allowed.
+ * @param int $places Digits after the decimal point. Defaults to 2.
+ * @return string A number and a unit, such as 1.50G.
+ */
 function zr_format_space(int $bytes, int $places = 2): string
 {
     if ($bytes < 0) {
@@ -675,6 +1163,14 @@ function zr_format_space(int $bytes, int $places = 2): string
     return sprintf("%.{$places}f%s", $value, $unit);
 }
 
+/**
+ * Format a transfer rate.
+ *
+ * The units are KB/s, MB/s, and GB/s on a 1024 base, with one decimal place. A value that rounds to 1024 of a smaller unit uses the next unit.
+ *
+ * @param float $bytesPerSec Bytes per second. Expected to be zero or positive.
+ * @return string A rate such as 786.4MB/s.
+ */
 function zr_format_rate(float $bytesPerSec): string
 {
     $units = ['GB/s' => 1024 ** 3, 'MB/s' => 1024 ** 2, 'KB/s' => 1024];
@@ -696,6 +1192,14 @@ function zr_format_rate(float $bytesPerSec): string
     return sprintf('%.1f%s', $value, $unit);
 }
 
+/**
+ * Format an ISO timestamp as a clock time.
+ *
+ * The pattern is M j, Y g:i A. An empty string or a value date_create() rejects returns an empty string.
+ *
+ * @param string $iso Timestamp stored in the state, or an empty string.
+ * @return string Display clock time, or an empty string.
+ */
 function zr_format_kickoff(string $iso): string
 {
     if ($iso === '') {
@@ -708,11 +1212,28 @@ function zr_format_kickoff(string $iso): string
     return $when->format('M j, Y g:i A');
 }
 
+/**
+ * Format a unix time in a timezone.
+ *
+ * The pattern is M j, Y g:i A. The timestamp is treated as UTC and then shown in $zone.
+ *
+ * @param int $timestamp Unix time.
+ * @param DateTimeZone $zone Zone to display.
+ * @return string Display clock time.
+ */
 function zr_format_clock(int $timestamp, DateTimeZone $zone): string
 {
     return (new DateTimeImmutable('@' . $timestamp))->setTimezone($zone)->format('M j, Y g:i A');
 }
 
+/**
+ * Format a number of seconds as a short duration.
+ *
+ * A day or more is shown as days and hours. Under a day, hours and minutes are shown. Under an hour, minutes are shown. Under a minute, seconds are shown. A negative count is treated as zero.
+ *
+ * @param int $seconds Elapsed or remaining seconds.
+ * @return string A duration such as 16h 12m.
+ */
 function zr_format_duration(int $seconds): string
 {
     $seconds = max(0, $seconds);
@@ -733,6 +1254,15 @@ function zr_format_duration(int $seconds): string
     return $seconds . 's';
 }
 
+/**
+ * Format a byte difference.
+ *
+ * A positive difference gets a leading plus. Zero and negative differences use zr_format_space() as-is, so a negative value already has its minus.
+ *
+ * @param int $bytes Difference in bytes.
+ * @param int $places Digits after the decimal point. Defaults to 2.
+ * @return string A signed size.
+ */
 function zr_format_signed_space(int $bytes, int $places = 2): string
 {
     if ($bytes > 0) {
@@ -741,11 +1271,27 @@ function zr_format_signed_space(int $bytes, int $places = 2): string
     return zr_format_space($bytes, $places);
 }
 
+/**
+ * Format a byte difference as signed megabytes.
+ *
+ * The divisor is 1048576. The sign is always present, including for zero.
+ *
+ * @param int $bytes Difference in bytes.
+ * @return string A value such as +1.25 MB.
+ */
 function zr_format_signed_mb(int $bytes): string
 {
     return sprintf('%+.2f MB', $bytes / 1048576);
 }
 
+/**
+ * Return the pool that holds a path.
+ *
+ * The dataset comes from the longest matching mount point. The pool is the text before the first slash. A name with characters outside the pool name set returns an empty string.
+ *
+ * @param string $path File or directory path.
+ * @return string Pool name, or an empty string.
+ */
 function zr_pool_for_path(string $path): string
 {
     $dataset = zr_dataset_for_path($path);
@@ -759,6 +1305,14 @@ function zr_pool_for_path(string $path): string
     return $pool;
 }
 
+/**
+ * Accept a pool health word.
+ *
+ * The known words are ONLINE, DEGRADED, FAULTED, OFFLINE, UNAVAIL, REMOVED, and SUSPENDED. Letter case is ignored.
+ *
+ * @param mixed $value Health text from zpool, or some other JSON value.
+ * @return string|null The upper-case word, or null.
+ */
 function zr_pool_health_text(mixed $value): ?string
 {
     if (!is_string($value)) {
@@ -771,6 +1325,14 @@ function zr_pool_health_text(mixed $value): ?string
     return $health;
 }
 
+/**
+ * Read pool health with zpool list.
+ *
+ * The command is zpool list -H -o health. A pool name outside the allowed set is not passed to the command.
+ *
+ * @param string $pool Pool name.
+ * @return string|null Health word, or null when the command fails.
+ */
 function zr_pool_health_cli(string $pool): ?string
 {
     if (!preg_match('/^[A-Za-z0-9_.:-]+$/', $pool)) {
@@ -785,6 +1347,14 @@ function zr_pool_health_cli(string $pool): ?string
     return zr_pool_health_text($out[0]);
 }
 
+/**
+ * Return the pool name when that pool is exactly DEGRADED.
+ *
+ * FAULTED, OFFLINE, and every other health return null. A path that does not map to a pool also returns null. The health comes from the 30 second pool snapshot.
+ *
+ * @param string $root Rewrite root used to find the pool.
+ * @return string|null Pool name when it is DEGRADED, otherwise null.
+ */
 function zr_degraded_pool(string $root): ?string
 {
     $pool = zr_pool_for_path($root);
@@ -798,6 +1368,14 @@ function zr_degraded_pool(string $root): ?string
     return $pool;
 }
 
+/**
+ * Find the dataset mounted at a path.
+ *
+ * The longest mount point that is the path, or a parent of the path, wins. Mounts outside /mnt are not in the list.
+ *
+ * @param string $path File or directory path. A trailing slash is ignored.
+ * @return string|null Dataset name, or null when no mount matches.
+ */
 function zr_dataset_for_path(string $path): ?string
 {
     $path = rtrim($path, '/');
@@ -821,6 +1399,14 @@ function zr_dataset_for_path(string $path): ?string
     return $best;
 }
 
+/**
+ * Read a non-negative byte count from JSON.
+ *
+ * An int is accepted when it is zero or positive. A string is accepted only when it is all digits. Floats and other types are rejected so a decoded float cannot silently truncate.
+ *
+ * @param mixed $value A JSON value parsed with JSON_BIGINT_AS_STRING, or a native int.
+ * @return int|null The byte count, or null.
+ */
 function zr_json_bytes(mixed $value): ?int
 {
     if (is_int($value)) {
@@ -832,6 +1418,14 @@ function zr_json_bytes(mixed $value): ?int
     return null;
 }
 
+/**
+ * Return the pool recorded on a run state.
+ *
+ * A free_baseline with one pool uses that name. Otherwise the pool is taken from starting_dataset, then from the state's root path, then from the first baseline key.
+ *
+ * @param array<string, mixed> $state Rewrite state object.
+ * @return string Pool name, or an empty string.
+ */
 function zr_pool_name(array $state): string
 {
     $baseline = $state['free_baseline'] ?? null;
@@ -851,6 +1445,14 @@ function zr_pool_name(array $state): string
     return '';
 }
 
+/**
+ * Read a percent from 0 to 100.
+ *
+ * An int or a digit string is accepted in that range. A string such as 12.5% is rounded to an int. Values outside 0 through 100 are rejected.
+ *
+ * @param mixed $value JSON fragmentation or a similar field.
+ * @return int|null Whole percent, or null.
+ */
 function zr_json_percent(mixed $value): ?int
 {
     if (is_int($value) || (is_string($value) && preg_match('/^\d+$/', $value) === 1)) {
@@ -864,6 +1466,14 @@ function zr_json_percent(mixed $value): ?int
     return null;
 }
 
+/**
+ * Format fragmentation for a single line of text.
+ *
+ * Null returns an empty string so the caller can append this to a sentence.
+ *
+ * @param int|null $frag Whole percent, or null when zpool did not report one.
+ * @return string A phrase such as ' (12% fragmentation)', or an empty string.
+ */
 function zr_format_frag(?int $frag): string
 {
     if ($frag === null) {
@@ -872,6 +1482,16 @@ function zr_format_frag(?int $frag): string
     return ' (' . $frag . '% fragmentation)';
 }
 
+/**
+ * Format allocated space, free space, and fragmentation as separate lines.
+ *
+ * A null field is omitted. Sizes use three decimal places.
+ *
+ * @param int|null $allocated Allocated bytes, or null.
+ * @param int|null $free Free bytes, or null.
+ * @param int|null $frag Fragmentation percent, or null.
+ * @return string Lines joined by newlines. May be empty.
+ */
 function zr_format_pool_facts(?int $allocated, ?int $free, ?int $frag): string
 {
     $lines = [];
@@ -887,6 +1507,14 @@ function zr_format_pool_facts(?int $allocated, ?int $free, ?int $frag): string
     return implode("\n", $lines);
 }
 
+/**
+ * Read the current pool numbers from zpool.
+ *
+ * The command is zpool list -pj. Health falls back to zpool list -H -o health when the JSON has no known health word. A pool name outside the allowed set is not passed to the command.
+ *
+ * @param string $pool Pool name.
+ * @return array{free: int, allocated: int|null, size: int|null, frag: int|null, health: string|null}|null Null when zpool fails or free space is missing.
+ */
 function zr_pool_snapshot(string $pool): ?array
 {
     if (!preg_match('/^[A-Za-z0-9_.:-]+$/', $pool)) {
@@ -923,6 +1551,14 @@ function zr_pool_snapshot(string $pool): ?array
     return ['free' => $free, 'allocated' => $allocated, 'size' => $size, 'frag' => $frag, 'health' => $health];
 }
 
+/**
+ * Return pool numbers saved less than 30 seconds ago.
+ *
+ * The file is /tmp/zfs.rewrite-pool-free.json. It must be for this pool and must contain free, allocated, size, frag, health, and a timestamp. A timestamp of 30 seconds or older is stale.
+ *
+ * @param string $pool Pool name the cache must match.
+ * @return array{free: int, allocated: int|null, size: int|null, frag: int|null, health: string|null}|null Null when the cache cannot be used.
+ */
 function zr_saved_pool_snapshot(string $pool): ?array
 {
     if (!is_file(ZR_POOL_CACHE)) {
@@ -947,6 +1583,15 @@ function zr_saved_pool_snapshot(string $pool): ?array
     ];
 }
 
+/**
+ * Return pool numbers, running zpool list at most once per 30 seconds.
+ *
+ * A fresh cache hit returns immediately. After zpool list, the cache timestamp is checked again before the file is replaced.
+ * A newer copy written by another status call is kept, and the temp file from this call is removed.
+ *
+ * @param string $pool Pool name.
+ * @return array{free: int, allocated: int|null, size: int|null, frag: int|null, health: string|null}|null Null when zpool list fails.
+ */
 function zr_current_pool_snapshot(string $pool): ?array
 {
     $saved = zr_saved_pool_snapshot($pool);
@@ -978,7 +1623,20 @@ function zr_current_pool_snapshot(string $pool): ?array
     return $snap;
 }
 
-function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false): array
+/**
+ * Build the pool and work rows shown on the page.
+ *
+ * Pool rows show the free space saved at the start of the run, the current free space, and the difference.
+ * Work rows show files and bytes done and remaining. Bytes done shows the size, then the percent in brackets, then the rate in parentheses while the run is moving.
+ * A scan fills files remaining, bytes remaining, and the path currently being visited. The other rows stay empty.
+ *
+ * @param array<string, mixed> $state Rewrite state, including free_baseline.
+ * @param array<string, int|float>|null $progress Counts and byte totals for the current position. Null when there is no list yet.
+ * @param bool $scanning True while the tree walk has not finished. Defaults to false.
+ * @param float $percent Percent done, from bytes when the file list has sizes, otherwise from the file index. Defaults to 0.
+ * @return list<array{group: string, label: string, value: string, wide?: bool, extra?: string}> Rows in display order.
+ */
+function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0): array
 {
     if ($scanning) {
         $filesRemain = is_array($progress) ? number_format((int)($progress['files_remain'] ?? 0)) : '0';
@@ -1052,6 +1710,11 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
         $filesRemain = number_format((int)$progress['files_remain']);
         if (isset($progress['bytes_done'], $progress['bytes_remain'])) {
             $bytesDone = zr_format_space((int)$progress['bytes_done'], 3);
+            $pct = sprintf('%.1f', $percent);
+            if (str_ends_with($pct, '.0')) {
+                $pct = substr($pct, 0, -2);
+            }
+            $bytesDone .= ' (' . $pct . '%)';
             if (isset($progress['bytes_rate']) && is_numeric($progress['bytes_rate']) && (float)$progress['bytes_rate'] > 0) {
                 $bytesDone .= ' (' . zr_format_rate((float)$progress['bytes_rate']) . ')';
             }
@@ -1084,6 +1747,14 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
     ];
 }
 
+/**
+ * Flatten status rows into lines of text.
+ *
+ * Each line is the label, the value, and the extra text when that row has a file size beside the path. Empty lines are skipped.
+ *
+ * @param list<array<string, mixed>> $stats Rows from zr_status_stats().
+ * @return list<string> One display line per non-empty row.
+ */
 function zr_stats_as_lines(array $stats): array
 {
     $lines = [];
@@ -1103,6 +1774,13 @@ function zr_stats_as_lines(array $stats): array
     return $lines;
 }
 
+/**
+ * Delete saved progress when the user changes path.
+ *
+ * Refuses while a rewrite is running. On success the progress pair and the stop file are removed, and a syslog line is written.
+ *
+ * @return array{ok: bool, error?: string} ok is false when a rewrite is running.
+ */
 function zr_clear_marker(): array
 {
     if (zr_running()['running']) {
@@ -1114,6 +1792,49 @@ function zr_clear_marker(): array
     return ['ok' => true];
 }
 
+/**
+ * List every recorded rewrite failure.
+ *
+ * errors in the state is the full list. The saved error file is used when the state has none. An older state that only kept last_error contributes that one row. Each row has a path and an exit code.
+ *
+ * @param array<string, mixed> $state Rewrite state.
+ * @return list<array{path: string, exit_code: int}> Failures in the order they happened.
+ */
+function zr_error_list(array $state): array
+{
+    $rows = [];
+    $source = $state['errors'] ?? null;
+    if (!is_array($source) || $source === []) {
+        $saved = zr_read_json(ZR_BOOT_DIR . '/zfs-rewrite-errors.json');
+        $live = zr_read_json(ZR_LIVE . '/zfs-rewrite-errors.json');
+        if (isset($live['errors']) && is_array($live['errors']) && $live['errors'] !== []) {
+            $source = $live['errors'];
+        } elseif (isset($saved['errors']) && is_array($saved['errors']) && $saved['errors'] !== []) {
+            $source = $saved['errors'];
+        } else {
+            $source = isset($state['last_error']) && is_array($state['last_error']) ? [$state['last_error']] : [];
+        }
+    }
+    foreach ($source as $row) {
+        if (!is_array($row) || !isset($row['path']) || (string)$row['path'] === '') {
+            continue;
+        }
+        $rows[] = [
+            'path' => (string)$row['path'],
+            'exit_code' => (int)($row['exit_code'] ?? 0),
+        ];
+    }
+    return $rows;
+}
+
+/**
+ * Summarize a progress state for the page.
+ *
+ * unfinished is true when total is positive and next_index has not reached it. percent is next_index divided by total, to one decimal place.
+ *
+ * @param array<string, mixed> $state State object. Missing keys count as zero or empty.
+ * @return array{root: string, next_index: int, completed: int, failed: int, total: int, percent: float, last_path: string, last_error: mixed, updated_at: string, unfinished: bool}
+ */
 function zr_marker_summary(array $state): array
 {
     $total = (int)($state['total'] ?? 0);
@@ -1132,11 +1853,28 @@ function zr_marker_summary(array $state): array
     ];
 }
 
+/**
+ * Return the sidecar path that lists the files for a state file.
+ *
+ * A state path ending in .json becomes the same path with .files.json. The suffix match is case-insensitive.
+ *
+ * @param string $statePath Path of the state JSON file.
+ * @return string Path of the file-list snapshot.
+ */
 function zr_files_snapshot_path(string $statePath): string
 {
     return preg_replace('/\.json$/i', '', $statePath) . '.files.json';
 }
 
+/**
+ * Return cumulative file sizes for the file-list snapshot.
+ *
+ * Index 0 is 0. Index n is the total size of the first n files, so a next_index selects bytes done and bytes remaining.
+ * The result is cached in /tmp/zfs.rewrite-byte-prefix.json and reused until the snapshot path, mtime, or size changes.
+ *
+ * @param string $snapshotPath Path of the .files.json snapshot.
+ * @return list<int>|null The prefix, or null when the snapshot is missing or has no files array.
+ */
 function zr_byte_prefix(string $snapshotPath): ?array
 {
     if (!is_file($snapshotPath)) {
@@ -1177,6 +1915,18 @@ function zr_byte_prefix(string $snapshotPath): ?array
     return $prefix;
 }
 
+/**
+ * Build the status object the page displays.
+ *
+ * phase is one of offline, scanning, stopping, running, finished, stopped, paused, or idle.
+ * stopped means the user asked to stop and the run is unfinished. paused is an unfinished run with no user stop, which resume may continue.
+ * An empty $requestedRoot uses the saved root when choosing pool health. cfg_root is always the saved root, even when the request names another path.
+ * degraded is true only when that pool's health is exactly DEGRADED. Bytes done shows the size, then the percent in brackets, then the rate. The rate clock stops at the state's updated_at.
+ * errors is every recorded failure, one path and exit code each. An older state that only kept last_error contributes that one row.
+ *
+ * @param string $requestedRoot Root chosen on this tab. Empty uses the saved setting for pool health.
+ * @return array<string, mixed> Status fields consumed by zrApply(). Includes phase, running, progress counts, clocks, stats, errors, pool, cfg_root, run_pool, and degraded.
+ */
 function zr_status(string $requestedRoot = ''): array
 {
     $running = zr_running();
@@ -1278,10 +2028,11 @@ function zr_status(string $requestedRoot = ''): array
         $current = '';
         $activeState['last_path'] = '';
         $activeState['last_error'] = null;
+        $activeState['errors'] = [];
         $activeState['current_file'] = '';
     }
 
-    $spaceStats = zr_status_stats($activeState, $progress, $phase === 'scanning');
+    $spaceStats = zr_status_stats($activeState, $progress, $phase === 'scanning', $percent);
     $spaceLines = zr_stats_as_lines($spaceStats);
     $poolRoot = zr_root_syntax($requestedRoot) ?? (string)(zr_read_cfg()['root'] ?? '');
     $poolName = $poolRoot !== '' ? zr_pool_for_path($poolRoot) : '';
@@ -1327,6 +2078,7 @@ function zr_status(string $requestedRoot = ''): array
         'last_path' => (string)($activeState['last_path'] ?? ''),
         'current' => $current,
         'last_error' => $activeState['last_error'] ?? null,
+        'errors' => zr_error_list($activeState),
         'updated_at' => $updatedRaw,
         'started' => $started,
         'elapsed' => $elapsed,

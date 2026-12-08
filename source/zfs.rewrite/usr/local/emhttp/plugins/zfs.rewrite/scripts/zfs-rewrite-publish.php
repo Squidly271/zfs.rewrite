@@ -19,6 +19,16 @@ $_SERVER['DOCUMENT_ROOT'] = '/usr/local/emhttp';
 require_once dirname(__DIR__) . '/include/common.php';
 require_once '/usr/local/emhttp/plugins/dynamix/include/publish.php';
 
+/**
+ * Publish page status on the zfsrewrite channel.
+ *
+ * The first message is sent before the first sleep. Each later pass waits
+ * 30 seconds, checks the pid file, and publishes zr_status() for the saved root.
+ * A pid file that names another process exits without deleting that pid.
+ * publish() is called with a 60 second no-listener timeout. Because the check
+ * happens only on publish, the process leaves about 90 to 120 seconds after
+ * the last subscriber is gone.
+ */
 zr_publish_write_pid(getmypid());
 register_shutdown_function('zr_publish_release');
 
