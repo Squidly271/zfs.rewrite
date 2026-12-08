@@ -3,7 +3,7 @@
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
 <!ENTITY version   "2026.12.07">
-<!ENTITY md5       "5f6b1166e35a16d9060a2dd61493fcda">
+<!ENTITY md5       "e03e8aae43e1ad020e2a3c14118ae227">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -16,7 +16,7 @@
 - Sort largest to smallest or oldest to newest, for the whole tree or each top-level folder.
 - A custom path browses folders on ZFS volumes.
 - Resume when the array starts is a switch in the status row. Moving it saves that setting.
-- Skip snapshot blocks sends -S. Save stays grey until a setting changes.
+- Save stays grey until a setting changes.
 
 ###2026.12.06b
 - One background script publishes the page status. Each open tab listens.

@@ -49,7 +49,7 @@ function zr_array_started(): bool
 /**
  * Return the settings used when a key is missing from the config files.
  *
- * The keys are root, min_size, sleep_ms, physical, skip_snapshots, order, order_scope, and auto_resume. physical and skip_snapshots default to yes. order defaults to largest. order_scope defaults to tree. auto_resume defaults to no.
+ * The keys are root, min_size, sleep_ms, physical, order, order_scope, and auto_resume. physical defaults to yes. order defaults to largest. order_scope defaults to tree. auto_resume defaults to no.
  *
  * @return array<string, string> Default settings.
  */
@@ -60,7 +60,6 @@ function zr_defaults(): array
         'min_size' => 'auto',
         'sleep_ms' => '0',
         'physical' => 'yes',
-        'skip_snapshots' => 'yes',
         'order' => 'largest',
         'order_scope' => 'tree',
         'auto_resume' => 'no',
@@ -392,10 +391,6 @@ function zr_normalize_cfg(array $in, bool $mustExist): array|string
     if ($physical === null) {
         return 'Choose yes or no for physical rewrite.';
     }
-    $skip = zr_yes_no((string)($in['skip_snapshots'] ?? 'yes'));
-    if ($skip === null) {
-        return 'Choose yes or no for skip snapshot blocks.';
-    }
     $order = zr_valid_order((string)($in['order'] ?? 'largest'));
     if ($order === null) {
         return 'Choose largest to smallest, or oldest to newest.';
@@ -413,7 +408,6 @@ function zr_normalize_cfg(array $in, bool $mustExist): array|string
         'min_size' => $min,
         'sleep_ms' => (string)$sleep,
         'physical' => $physical,
-        'skip_snapshots' => $skip,
         'order' => $order,
         'order_scope' => $scope,
         'auto_resume' => $auto,
@@ -1054,10 +1048,6 @@ function zr_launch(array $cfg, bool $reset): array
     if ($physical === null) {
         return ['ok' => false, 'error' => 'Choose yes or no for physical rewrite.'];
     }
-    $skip = zr_yes_no((string)($cfg['skip_snapshots'] ?? 'yes'));
-    if ($skip === null) {
-        return ['ok' => false, 'error' => 'Choose yes or no for skip snapshot blocks.'];
-    }
     $order = zr_valid_order((string)($cfg['order'] ?? 'largest'));
     if ($order === null) {
         return ['ok' => false, 'error' => 'Choose largest to smallest, or oldest to newest.'];
@@ -1087,7 +1077,6 @@ function zr_launch(array $cfg, bool $reset): array
         'min_size' => $min,
         'sleep_ms' => $sleep,
         'physical' => $physical === 'yes',
-        'skip_snapshots' => $skip === 'yes',
         'order' => $order,
         'order_scope' => $scope,
         'reset' => $reset,
@@ -1106,9 +1095,6 @@ function zr_launch(array $cfg, bool $reset): array
     ];
     if ($physical === 'yes') {
         $args[] = '--physical';
-    }
-    if ($skip === 'yes') {
-        $args[] = '--skip-snapshots';
     }
     if ($reset) {
         $args[] = '--reset-state';

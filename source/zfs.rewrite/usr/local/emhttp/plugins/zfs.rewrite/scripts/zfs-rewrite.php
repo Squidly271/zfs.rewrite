@@ -15,9 +15,8 @@ declare(strict_types=1);
  * zfs_rewrite_tree_resumable.php
  *
  * Rewrites every eligible file under a root path via:
- *   cd "<dir>" && zfs rewrite -v -P -S -- "<file>"
+ *   cd "<dir>" && zfs rewrite -v -P -- "<file>"
  *   -P is included when --physical is set. It keeps each block's original birth time.
- *   -S is included when --skip-snapshots is set. It skips blocks shared with a snapshot.
  *
  * Behavior:
  * - walks the entire tree once, sizes every file, and produces a global
@@ -47,7 +46,6 @@ $options = getopt('', [
     'order::',
     'order-scope::',
     'physical',
-    'skip-snapshots',
     'reset-state',
     'help',
 ]);
@@ -69,14 +67,12 @@ Options:
   --order=largest
   --order-scope=tree
   --physical
-  --skip-snapshots
   --reset-state
   --help
 
 --order=largest rewrites the biggest files first. --order=oldest rewrites the oldest files first.
 --order-scope=tree sorts the whole list. --order-scope=folder sorts each top-level folder, then rewrites that folder before the next.
 --physical passes -P to zfs rewrite. Rewritten blocks keep their original birth time.
---skip-snapshots passes -S to zfs rewrite. Blocks shared with a snapshot are left alone.
 
 min-size examples:
   --min-size=auto   (default; per-dataset: recordsize * data_drives * 1.5 on raidz,
@@ -111,7 +107,6 @@ if ($orderScope !== 'tree' && $orderScope !== 'folder') {
     exit(1);
 }
 $physical = array_key_exists('physical', $options);
-$skipSnapshots = array_key_exists('skip-snapshots', $options);
 $resetState = array_key_exists('reset-state', $options);
 
 $filesSnapshotPath = preg_replace('/\.json$/i', '', $statePath) . '.files.json';
@@ -990,24 +985,19 @@ function buildGlobalFileList(
  *
  * The command cds into the parent directory and runs zfs rewrite -v on the file name.
  * --physical adds -P, which keeps each block's original birth time.
- * --skip-snapshots adds -S, which leaves blocks that a snapshot still shares.
  * The file name follows -- so a name that starts with a dash is still a file.
  *
  * @param string $path Absolute file path.
  * @param bool $physical True to pass -P.
- * @param bool $skipSnapshots True to pass -S.
  * @return string A sh -c command with the inner command quoted.
  */
-function buildFileRewriteCommand(string $path, bool $physical, bool $skipSnapshots): string
+function buildFileRewriteCommand(string $path, bool $physical): string
 {
     $dir = dirname($path);
     $file = basename($path);
     $flags = '-v';
     if ($physical) {
         $flags .= ' -P';
-    }
-    if ($skipSnapshots) {
-        $flags .= ' -S';
     }
     $rewrite = 'zfs rewrite ' . $flags . ' -- ';
     $inner = 'cd ' . escapeshellarg($dir) . ' && ' . $rewrite . escapeshellarg($file);
@@ -1238,7 +1228,7 @@ try {
 
         logLine($logPath, "[{$n}/{$total}] file={$path} size=" . formatBytes($size));
 
-        $cmd = buildFileRewriteCommand($path, $physical, $skipSnapshots);
+        $cmd = buildFileRewriteCommand($path, $physical);
         logLine($logPath, "  cmd={$cmd}");
 
         [$exitCode, $output] = runCmd($cmd);

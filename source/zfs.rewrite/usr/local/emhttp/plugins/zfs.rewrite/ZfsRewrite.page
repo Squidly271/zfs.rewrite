@@ -129,14 +129,6 @@ $zfsMissing = zr_zfs_bin() === null;
 	</select>
 	<p class="zr-note"><?=_('Perform physical rewrite, preserving logical birth time of blocks. By default, rewrite updates logical birth times, making blocks appear as modified in snapshots and incremental send streams. Physical rewrite preserves logical birth times, avoiding unnecessary inclusion in incremental streams. Raw incremental streams of encrypted datasets, sent with zfs send -w, still include the rewritten blocks, since rewriting an encrypted block gives it a new IV and MAC.')?></p>
 </div>
-<div class="zr-option">
-	<label class="zr-option-label" for="zr-skip">_(Skip snapshot blocks)_</label>
-	<select class="zr-control" id="zr-skip" name="skip_snapshots">
-	<?=mk_option($cfg['skip_snapshots'] ?? 'yes', 'yes', _('Yes'))?>
-	<?=mk_option($cfg['skip_snapshots'] ?? 'yes', 'no', _('No'))?>
-	</select>
-	<p class="zr-note"><?=_('Skip blocks that are shared with snapshots. Blocks created before the most recent snapshot are shared with that snapshot. Rewriting these blocks would create new copies, leaving the old copies for the snapshot and increasing space usage. This flag prevents such expansion by skipping snapshot-shared blocks.')?></p>
-</div>
 <div class="zr-option-actions">
 	<input type="button" class="zr-btn" id="zr-save" value="_(Save)_" disabled>
 	<input type="button" class="zr-btn zr-off" id="zr-cancel" value="_(Cancel)_">
@@ -420,7 +412,7 @@ function zrWarn() {
  * The csrf token is included. When reset is true, the post also sends reset=yes so the server discards saved progress.
  *
  * @param {boolean} [reset] True to request a fresh scan.
- * @returns {csrf_token: string, root: string, root_custom: string, min_size: string, min_size_custom: string, order: string, order_scope: string, sleep_ms: string, physical: string, skip_snapshots: string, auto_resume: string, reset?: string}
+ * @returns {csrf_token: string, root: string, root_custom: string, min_size: string, min_size_custom: string, order: string, order_scope: string, sleep_ms: string, physical: string, auto_resume: string, reset?: string}
  */
 function zrFields(reset) {
   var data = {
@@ -433,7 +425,6 @@ function zrFields(reset) {
     order_scope: $('#zr-scope').val(),
     sleep_ms: $('#zr-sleep').val(),
     physical: $('#zr-physical').val(),
-    skip_snapshots: $('#zr-skip').val(),
     auto_resume: $('#zr-resume').prop('checked') ? 'yes' : 'no'
   };
   if (reset) data.reset = 'yes';
@@ -829,7 +820,7 @@ function zrApply(data) {
   $('#zr-stop').prop('disabled', !running || phase === 'stopping');
   $('#zr-start').val(unfinished ? "<?=_('Resume')?>" : "<?=_('Start')?>");
   $('#zr-stop').val(phase === 'stopping' ? "<?=_('Stopping after this file')?>" : "<?=_('Stop')?>");
-  $('#zr-root, #zr-custom-root, #zr-min, #zr-custom-size, #zr-order, #zr-scope, #zr-sleep, #zr-physical, #zr-skip, #zr-cancel, #zr-default').prop('disabled', running);
+  $('#zr-root, #zr-custom-root, #zr-min, #zr-custom-size, #zr-order, #zr-scope, #zr-sleep, #zr-physical, #zr-cancel, #zr-default').prop('disabled', running);
   $('#zr-picker').toggleClass('zr-locked', running);
   zrDirty();
 }
@@ -919,8 +910,7 @@ function zrFormState() {
     $('#zr-order').val(),
     $('#zr-scope').val(),
     String($('#zr-sleep').val()),
-    $('#zr-physical').val(),
-    $('#zr-skip').val()
+    $('#zr-physical').val()
   ].join('\n');
 }
 
@@ -978,7 +968,6 @@ function zrDefault() {
   $('#zr-scope').val(zrDefaults.order_scope || 'tree');
   $('#zr-sleep').val(zrDefaults.sleep_ms || '0');
   $('#zr-physical').val(zrDefaults.physical || 'yes');
-  $('#zr-skip').val(zrDefaults.skip_snapshots || 'yes');
   zrShowRoot();
   zrMinChanged();
   zrRootQuiet = false;
