@@ -12,6 +12,13 @@ Icon="refresh"
 # Licenced under GPLv2           #
 #                                #
 ##################################
+if ($var['fsState'] == 'Stopped') {
+?>
+<p class="notice"><?=_('Array must be **Started** to use ZFS Rewrite')?></p>
+<?php
+    return;
+}
+
 require_once '/usr/local/emhttp/plugins/zfs.rewrite/include/common.php';
 
 $cfg = zr_read_cfg();
@@ -30,6 +37,12 @@ $zfsMissing = zr_zfs_bin() === null;
 <link type="text/css" rel="stylesheet" href="<?autov('/webGui/styles/jquery.switchbutton.css')?>">
 
 <div id="zr-degraded"></div>
+<div id="zr-resume-row" title="<?=htmlspecialchars(_('After the array starts, continue an unfinished live run from the saved marker. A run you stopped on this page stays stopped. A finished run stays finished.'), ENT_QUOTES, 'UTF-8')?>">
+  <span id="zr-resume-wrap">
+    <input type="checkbox" id="zr-resume"<?=$cfg['auto_resume'] === 'yes' ? ' checked' : ''?>>
+    <span id="zr-resume-caption"><?=_('Resume when the array starts')?></span>
+  </span>
+</div>
 <div id="zr-status">
   <div id="zr-status-top">
     <div id="zr-status-line">_(Loading status)_…</div>
@@ -37,11 +50,8 @@ $zfsMissing = zr_zfs_bin() === null;
       <input type="button" class="zr-btn" id="zr-start" value="_(Start)_">
       <input type="button" class="zr-btn" id="zr-reset" value="_(Start over)_" disabled>
       <input type="button" class="zr-btn" id="zr-stop" value="_(Stop)_">
-      <a id="zr-pool-link" class="zr-btn zr-off" href="#"><?=_('Pool Information')?></a>
-      <span id="zr-resume-wrap" title="<?=htmlspecialchars(_('After the array starts, continue an unfinished live run from the saved marker. A run you stopped on this page stays stopped. A finished run stays finished.'), ENT_QUOTES, 'UTF-8')?>">
-        <input type="checkbox" id="zr-resume"<?=$cfg['auto_resume'] === 'yes' ? ' checked' : ''?>>
-        <span id="zr-resume-caption"><?=_('Resume when the array starts')?></span>
-      </span>
+      <input type="button" class="zr-btn" id="zr-pool-info" value="<?=_('Pool Information')?>">
+      <span id="zr-set-path"<?=$rootBlank ? ' class="zr-off"' : ''?>><?=htmlspecialchars($cfg['root'], ENT_QUOTES, 'UTF-8')?></span>
     </div>
   </div>
   <div id="zr-status-detail"></div>
@@ -68,7 +78,7 @@ $zfsMissing = zr_zfs_bin() === null;
     <div class="zr-stat zr-stat-wide"><span class="zr-stat-label">Current file</span><div class="zr-stat-file"><span class="zr-stat-value"></span></div></div>
   </div>
 </div>
-<div id="zr-error-count" class="zr-empty"><div class="zr-stat"><span class="zr-stat-label">_(Errors)_</span><span class="zr-stat-value"></span></div></div>
+<div id="zr-error-count"><div class="zr-stat"><span class="zr-stat-label">_(Errors)_</span><span class="zr-stat-value">0</span></div></div>
 <div id="zr-current"></div>
 <div id="zr-error"></div>
 <div id="zr-error-dialog" class="zr-off" role="dialog" aria-modal="true" aria-labelledby="zr-error-title">
@@ -80,6 +90,27 @@ $zfsMissing = zr_zfs_bin() === null;
     <div id="zr-error-scroll">
       <div id="zr-error-list" tabindex="0" aria-label="<?=htmlspecialchars(_('Failed files'), ENT_QUOTES, 'UTF-8')?>"></div>
       <div id="zr-error-bar" class="zr-off" aria-hidden="true"><div id="zr-error-thumb"></div></div>
+    </div>
+  </div>
+</div>
+<div id="zr-pool-dialog" class="zr-off" role="dialog" aria-modal="true" aria-labelledby="zr-pool-title">
+  <div id="zr-pool-panel">
+    <div id="zr-pool-head">
+      <div id="zr-pool-title"><?=_('Pool Information')?></div>
+      <input type="button" class="zr-btn" id="zr-pool-close" value="<?=_('Close')?>">
+    </div>
+    <div id="zr-pool-body">
+      <table id="zr-pool-table">
+        <thead>
+          <tr>
+            <th scope="col"><?=_('Pool')?></th>
+            <th scope="col" class="zr-num"><?=_('Allocated')?></th>
+            <th scope="col" class="zr-num"><?=_('Free')?></th>
+            <th scope="col" class="zr-num"><?=_('Frag')?></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
     </div>
   </div>
 </div>
@@ -154,12 +185,13 @@ $zfsMissing = zr_zfs_bin() === null;
 <script>
 var zrURL = '/plugins/zfs.rewrite/scripts/control.php';
 var zrStatusURL = '/plugins/zfs.rewrite/scripts/status.php';
+var zrPoolsURL = '/plugins/zfs.rewrite/scripts/pools.php';
 var zrPublishURL = '/plugins/zfs.rewrite/scripts/publish-start.php';
 var zrFeed = null;
 var zrFeedTimer = null;
 var zrPhase = '';
-var zrSavedOrder = <?=json_encode($cfg['order'] ?? 'largest', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS)?>;
-var zrSavedScope = <?=json_encode($cfg['order_scope'] ?? 'tree', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS)?>;
+var zrUnfinished = false;
+var zrStatusAt = 0;
 var zrDefaults = <?=json_encode(zr_defaults(), JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS)?>;
 var zrFormSaved = '';
 var zrMarkerRoot = '';
@@ -329,7 +361,7 @@ function zrConfirmPath(done) {
   }
   swal({
     title:"<?=_('Change the path?')?>",
-    text:"<?=_('All progress will be stopped.')?>",
+    text:"<?=_('All progress will be wiped out.')?>",
     type:'warning',
     showCancelButton:true,
     confirmButtonText:"<?=_('Change path')?>",
@@ -345,37 +377,15 @@ function zrConfirmPath(done) {
 /**
  * Apply a change of the root dropdown or the custom path.
  *
- * A quiet restore returns after updating the custom box.
- * A change that does not abandon a run becomes the held root and loads status for that path.
- * A change that would abandon a run asks first. Cancel restores the held root.
+ * A quiet restore returns after updating the custom box. Any other change remembers the selection and loads status for that path. Progress stays until the settings are saved.
  *
  * @returns void
  */
 function zrRootChanged() {
   zrShowRoot();
   if (zrRootQuiet) return;
-  if (!zrNeedsPathConfirm()) {
-    zrRootHold = zrCaptureRoot();
-    zrRefresh();
-    return;
-  }
-  var proposed = zrCaptureRoot();
-  swal({
-    title:"<?=_('Change the path?')?>",
-    text:"<?=_('All progress will be stopped.')?>",
-    type:'warning',
-    showCancelButton:true,
-    confirmButtonText:"<?=_('Change path')?>",
-    cancelButtonText:"<?=_('Cancel')?>"
-  }, function(isConfirm) {
-    if (!isConfirm) {
-      zrApplyRoot(zrRootHold);
-      return;
-    }
-    zrRootHold = proposed;
-    zrClearedRoot = zrRootValue();
-    zrAbandon();
-  });
+  zrRootHold = zrCaptureRoot();
+  zrRefresh();
 }
 
 /**
@@ -462,92 +472,165 @@ function zrPost(action, reset) {
 }
 
 /**
+ * Open a result dialog after a confirm dialog has finished closing.
+ *
+ * A confirm callback runs before the first dialog fades out. Opening another dialog in that moment hides the new one and can leave the page unable to scroll.
+ *
+ * @param {Object} opts Sweetalert options.
+ * @returns void
+ */
+function zrResultSwal(opts) {
+  var alert = document.querySelector('.sweet-alert');
+  var fading = alert && getComputedStyle(alert).display !== 'none';
+  setTimeout(function() { swal(opts); }, fading ? 400 : 0);
+}
+
+/**
  * Show an error dialog.
  *
- * data.error is shown when it is a non-empty string. Otherwise the dialog says the request failed.
+ * data.error is shown when it is a non-empty string. Otherwise the dialog says the request failed. The dialog waits when another dialog is still closing.
  *
  * @param {Object} [data] Response body. May be empty.
  * @returns void
  */
 function zrFail(data) {
   var text = (data && data.error) ? data.error : "<?=_('The request failed.')?>";
-  swal({title:"<?=_('ZFS Rewrite')?>", text:text, type:'error', html:false});
+  zrResultSwal({title:"<?=_('ZFS Rewrite')?>", text:text, type:'error', html:false});
 }
 
 /**
- * Report whether a rewrite-order change needs a warning.
+ * Report whether a saved run is still on disk.
  *
- * True when the rewrite order or where it applies differs from the last save, and the run is paused or stopped. A finished or idle page does not warn.
+ * True for a paused or stopped run. A finished run, an idle page, and a running rewrite are false.
  *
- * @returns boolean True when saving should explain that the current list stays as it is.
+ * @returns boolean True when a settings change would discard that run.
  */
-function zrOrderNeedsNotice() {
-  var paused = zrPhase === 'paused' || zrPhase === 'stopped';
-  return paused && ($('#zr-order').val() !== zrSavedOrder || $('#zr-scope').val() !== zrSavedScope);
+function zrHasProgress() {
+  return zrPhase === 'paused' || zrPhase === 'stopped';
 }
 
 /**
- * Warn before saving a new rewrite order, or a new place to apply it, onto a paused or stopped run.
+ * Report whether the form differs from the last saved settings.
  *
- * When no warning is needed, done runs immediately. Saving continues the save. Cancelling leaves the form unsaved.
+ * The comparison is zrFormState() against zrFormSaved. The resume switch is not part of that snapshot.
  *
- * @param {function(): void} done Called when the save may continue.
+ * @returns boolean True when a setting has been edited.
+ */
+function zrSettingsChanged() {
+  return zrFormState() !== zrFormSaved;
+}
+
+/**
+ * Report whether Cancel is available for the settings form.
+ *
+ * True when the form differs from the last save, or when the Cancel button is visible. Start, Resume, and Start over must wait in either case.
+ *
+ * @returns boolean True when settings are unsaved.
+ */
+function zrUnsaved() {
+  var cancel = document.getElementById('zr-cancel');
+  if (cancel && !cancel.disabled && !cancel.classList.contains('zr-off')) return true;
+  return zrSettingsChanged();
+}
+
+/**
+ * Ask before changed settings wipe a saved run.
+ *
+ * When nothing changed, or the run is not paused or stopped, done runs immediately. Confirming clears progress and then runs done. Cancelling runs onCancel when that function was passed, and otherwise leaves the form as it is.
+ *
+ * @param {string} confirmText Label of the confirm button.
+ * @param {function(): void} done Called when the change may continue.
+ * @param {function(): void} [onCancel] Called when the dialog is cancelled.
  * @returns void
  */
-function zrConfirmOrder(done) {
-  if (!zrOrderNeedsNotice()) {
+function zrConfirmWipe(confirmText, done, onCancel) {
+  if (!zrHasProgress() || !zrSettingsChanged()) {
     done();
     return;
   }
   swal({
-    title:"<?=_('Rewrite order')?>",
-    text:"<?=_('This order will not change the current run. Start over to scan a new list.')?>",
+    title:"<?=_('Change these settings?')?>",
+    text:"<?=_('All progress will be wiped out.')?>",
     type:'warning',
     showCancelButton:true,
-    confirmButtonText:"<?=_('Save')?>",
+    confirmButtonText:confirmText,
     cancelButtonText:"<?=_('Cancel')?>"
   }, function(isConfirm) {
-    if (!isConfirm) return;
-    done();
+    if (!isConfirm) {
+      if (onCancel) onCancel();
+      return;
+    }
+    zrAbandon(done);
   });
 }
 
 /**
  * Save the form.
  *
- * A path change that would abandon progress is confirmed first. A rewrite-order or folder-scope change on a paused or stopped run is confirmed next. A successful save shows a short dialog and remembers those saved choices. A server warning replaces the path warning.
+ * An empty root is refused before any other dialog. Changed settings on a paused or stopped run ask first, and confirming wipes that progress. Cancelling that dialog reloads the page. A successful save shows a short dialog and remembers the saved form. A server warning replaces the path warning.
  *
  * @returns void
  */
 function zrSave() {
-  zrConfirmPath(function() {
-    zrConfirmOrder(function() {
-      zrPost('save', false).done(function(data) {
-        if (!data.ok) { zrFail(data); return; }
-        zrSavedOrder = $('#zr-order').val();
-        zrSavedScope = $('#zr-scope').val();
-        zrFormSaved = zrFormState();
-        zrDirty();
-        if (data.warning) $('#zr-warn').text(data.warning);
-        swal({title:"<?=_('Saved')?>", text:"<?=_('Settings saved.')?>", type:'success', timer:1400, showConfirmButton:false});
-      }).fail(function() { zrFail({}); });
-    });
+  if (!zrRootValue()) {
+    zrFail({error:"<?=_('Choose a root path.')?>"});
+    return;
+  }
+  zrConfirmWipe("<?=_('Save')?>", function() {
+    zrPost('save', false).done(function(data) {
+      if (!data.ok) { zrFail(data); return; }
+      zrFormSaved = zrFormState();
+      zrDirty();
+      zrSetPath(zrRootValue());
+      zrRefresh();
+      if (data.warning) $('#zr-warn').text(data.warning);
+      zrResultSwal({title:"<?=_('Saved')?>", text:"<?=_('Settings saved.')?>", type:'success', timer:1400, showConfirmButton:false});
+    }).fail(function() { zrFail({}); });
+  }, function() {
+    location.reload();
+  });
+}
+
+/**
+ * Tell the user to settle unsaved settings before Start, Resume, or Start over.
+ *
+ * The dialog does not save, cancel, or start a run.
+ *
+ * @returns void
+ */
+function zrSaveFirst() {
+  swal({
+    title:"<?=_('Settings')?>",
+    text:"<?=_('You must save or cancel the changes in the settings first.')?>",
+    type:'warning',
+    html:false
   });
 }
 
 /**
  * Start or resume a run.
  *
- * Start and Start over are disabled while the request is in flight. A failure shows an error. Status is loaded again when the request finishes, whether it succeeded or not.
+ * An empty root is refused first. Unsaved settings stop Start and Resume and ask for those settings to be saved or cancelled. Start and Start over are disabled while the request is in flight. A failure shows an error. Status is loaded again when the request finishes, whether it succeeded or not.
  *
  * @param {boolean} reset True to discard saved progress and scan again.
  * @returns void
  */
 function zrStart(reset) {
+  if (!zrRootValue()) {
+    zrFail({error:"<?=_('Choose a root path.')?>"});
+    return;
+  }
+  if (!reset && zrUnsaved()) {
+    zrSaveFirst();
+    return;
+  }
   zrConfirmPath(function() {
     $('#zr-start, #zr-reset').prop('disabled', true);
     zrPost('start', reset).done(function(data) {
-      if (!data.ok) zrFail(data);
+      if (!data.ok) {
+        if (data && data.unsaved) zrSaveFirst();
+        else zrFail(data);
+      }
       if (data.warning) $('#zr-warn').text(data.warning);
       zrRefresh();
     }).fail(function() { zrFail({}); zrRefresh(); });
@@ -557,11 +640,15 @@ function zrStart(reset) {
 /**
  * Ask before starting over from a new scan.
  *
- * Confirming calls zrStart(true). Cancelling leaves the run marker in place.
+ * Unsaved settings stop here and ask to be saved or cancelled. Otherwise confirming calls zrStart(true). Cancelling leaves the run marker in place.
  *
  * @returns void
  */
 function zrConfirmReset() {
+  if (zrUnsaved()) {
+    zrSaveFirst();
+    return;
+  }
   swal({
     title:"<?=_('Start over?')?>",
     text:"<?=_('This deletes the saved progress marker and scans the tree again.')?>",
@@ -685,7 +772,7 @@ function zrErrorCountNode() {
 /**
  * Paint the error count and keep the open list current.
  *
- * The count card shares the current-file row. It turns red when the count is above zero and hides when there are no failures. An open list is redrawn without moving its scroll position.
+ * The count card shares the current-file row and stays visible at zero. It turns red when the count is above zero. An open list is redrawn without moving its scroll position.
  *
  * @param {Object} data Status object. Uses failed, errors, and last_error.
  * @returns void
@@ -698,18 +785,20 @@ function zrPaintErrors(data) {
   if (missing === 1) zrErrorPopup.push({note: "<?=_('1 earlier failure was not saved.')?>"});
   else if (missing > 1) zrErrorPopup.push({note: missing + " <?=_('earlier failures were not saved.')?>"});
   var $count = zrErrorCountNode();
-  $count.toggleClass('zr-empty', count < 1).toggleClass('zr-bad', count > 0);
+  $count.toggleClass('zr-bad', count > 0);
   $count.attr({
     role: count > 0 ? 'button' : 'group',
     tabindex: count > 0 ? '0' : '-1',
     'aria-controls': 'zr-error-dialog',
     'aria-expanded': $('#zr-error-dialog').hasClass('zr-off') ? 'false' : 'true',
-    'aria-label': count > 0 ? ("<?=_('Errors')?> " + zrNum(count)) : "<?=_('Errors')?>"
+    'aria-label': "<?=_('Errors')?> " + zrNum(count)
   });
-  $count.find('.zr-stat-value').text(count ? zrNum(count) : '');
+  $count.find('.zr-stat-value').text(zrNum(count));
   var $file = $('#zr-report > .zr-stats').has('.zr-stat-wide').last();
   if ($file.length) {
-    $file.toggleClass('zr-file-row', count >= 1).append($count);
+    $file.addClass('zr-file-row').append($count);
+  } else {
+    $('#zr-report').append($count);
   }
   $('#zr-error').empty();
   if (count < 1) zrHideErrors();
@@ -872,27 +961,85 @@ function zrEta(seconds) {
   return (seconds|0) + 's';
 }
 
+var zrPoolReturn = null;
+
 /**
- * Point Pool Information at the pool page.
+ * Fill the pool table from one snapshot.
  *
- * The href is /Device?name= followed by the pool and #poolsummary. A name outside letters, digits, underscore, dot, colon, and dash hides the link.
+ * Each row is the pool name, allocated space, free space, and fragmentation. An empty list replaces the rows with one note.
  *
- * @param {string} pool Pool name. An empty string hides the link.
+ * @param {Array<{name: string, allocated: string, free: string, frag: string}>} pools Rows from pools.php.
  * @returns void
  */
-function zrPoolLink(pool) {
-  var $link = $('#zr-pool-link');
-  if (!/^[A-Za-z0-9_.:-]+$/.test(pool || '')) {
-    $link.attr('href', '#').addClass('zr-off');
+function zrFillPools(pools) {
+  var $body = $('#zr-pool-table tbody');
+  $body.empty();
+  if (!pools || !pools.length) {
+    $body.append($('<tr>').append($('<td>', {'class': 'zr-pool-empty', colspan: 4, text: "<?=_('No pools were found.')?>"})));
     return;
   }
-  $link.attr('href', '/Device?name=' + encodeURIComponent(pool) + '#poolsummary').removeClass('zr-off');
+  $.each(pools, function(_, pool) {
+    $body.append($('<tr>')
+      .append($('<td>', {text: pool.name || ''}))
+      .append($('<td>', {'class': 'zr-num', text: pool.allocated || ''}))
+      .append($('<td>', {'class': 'zr-num', text: pool.free || ''}))
+      .append($('<td>', {'class': 'zr-num', text: pool.frag || ''})));
+  });
+}
+
+/**
+ * Close the pool panel and return focus to the button that opened it.
+ *
+ * @returns void
+ */
+function zrHidePools() {
+  $('#zr-pool-dialog').addClass('zr-off');
+  if (zrPoolReturn) zrPoolReturn.focus();
+}
+
+/**
+ * Open a snapshot of every pool.
+ *
+ * The button closes the panel when it is already open. Opening reads pools.php once and does not refresh that table while the panel stays open.
+ *
+ * @returns void
+ */
+function zrShowPools() {
+  var $dialog = $('#zr-pool-dialog');
+  if (!$dialog.hasClass('zr-off')) {
+    zrHidePools();
+    return;
+  }
+  zrPoolReturn = document.activeElement;
+  $('#zr-pool-table tbody').empty().append($('<tr>').append($('<td>', {'class': 'zr-pool-empty', colspan: 4, text: "<?=_('Reading pools.')?>"})));
+  $dialog.removeClass('zr-off');
+  $('#zr-pool-close').trigger('focus');
+  $.getJSON(zrPoolsURL).done(function(data) {
+    if ($dialog.hasClass('zr-off')) return;
+    zrFillPools(data && data.pools);
+  }).fail(function() {
+    if ($dialog.hasClass('zr-off')) return;
+    $('#zr-pool-table tbody').empty().append($('<tr>').append($('<td>', {'class': 'zr-pool-empty', colspan: 4, text: "<?=_('The pools could not be read.')?>"})));
+  });
+}
+
+/**
+ * Show the saved root path in the status row.
+ *
+ * The text is the path that is saved, whether or not a run is in progress. An empty path hides the text. A path that is only chosen on the form stays hidden until it is saved.
+ *
+ * @param {string} path Saved root path.
+ * @returns void
+ */
+function zrSetPath(path) {
+  var text = $.trim(path || '');
+  $('#zr-set-path').text(text).toggleClass('zr-off', !text);
 }
 
 /**
  * Paint one status object onto the page.
  *
- * Updates the phase line, bar, clocks, stat rows, last error, degraded banner, and which buttons and fields are enabled.
+ * A message older than the one already painted is ignored. Updates the phase line, bar, clocks, stat rows, last error, degraded banner, and which buttons and fields are enabled.
  * The Pool Information link prefers run_pool, then pool.
  * Start is disabled while a run is going, the array is offline, or the pool is degraded. Stop is enabled only while a run is going and has not already been asked to stop.
  *
@@ -900,6 +1047,9 @@ function zrPoolLink(pool) {
  * @returns void
  */
 function zrApply(data) {
+  var at = Number(data && data.published_at);
+  if (zrStatusAt && (!at || at < zrStatusAt)) return;
+  if (at) zrStatusAt = at;
   var phase = data.phase || 'idle';
   var line = '';
   var detail = '';
@@ -910,7 +1060,7 @@ function zrApply(data) {
     line = "<?=_('Scanning')?>";
   } else if (phase === 'stopping') {
     line = "<?=_('Stopping')?>";
-    detail = "<?=_('After the current file.')?>";
+    detail = "<?=_('Stopping after the current file completes.')?>";
   } else if (phase === 'running') {
     line = "<?=_('Running')?>";
   } else if (phase === 'finished') {
@@ -927,7 +1077,7 @@ function zrApply(data) {
   var eta = zrEta(data.eta_seconds);
   if (eta) detail = (detail ? detail + ' ' : '') + "<?=_('About')?> " + eta + ' ' + "<?=_('left.')?>";
   $('#zr-status-line').text(line);
-  zrPoolLink(data.run_pool || data.pool || '');
+  zrSetPath(data.cfg_root || '');
   $('#zr-status-detail').text(detail);
   /**
    * Show one clock value, or hide the row when the value is empty.
@@ -963,7 +1113,8 @@ function zrApply(data) {
   zrPhase = phase;
   zrMarkerRoot = (data.root || (data.live && data.live.root) || '');
   var offline = phase === 'offline';
-  var unfinished = data.live && data.live.unfinished;
+  var unfinished = !!(data.live && data.live.unfinished);
+  zrUnfinished = unfinished;
   var degraded = !!data.degraded;
   $('#zr-start').prop('disabled', running || offline || degraded);
   $('#zr-reset').prop('disabled', running || offline || degraded || !(data.total > 0));
@@ -1091,11 +1242,11 @@ function zrCancel() {
 /**
  * Fill the form with the built-in settings.
  *
- * The root becomes Please select. Nothing is saved and a paused run is left in place. Cancel appears when the result differs from the saved form.
+ * The root becomes Please select. Nothing is saved. Cancel appears when the result differs from the saved form.
  *
  * @returns void
  */
-function zrDefault() {
+function zrApplyDefaults() {
   var root = zrDefaults.root || '';
   var known = root !== '' && $('#zr-root option').filter(function() { return this.value === root; }).length > 0;
   zrRootQuiet = true;
@@ -1122,6 +1273,39 @@ function zrDefault() {
   zrMinChanged();
   zrRootQuiet = false;
   zrDirty();
+}
+
+/**
+ * Restore the built-in settings.
+ *
+ * A paused or stopped run asks first. Agreeing deletes the saved settings and that run, then the page loads again. Cancelling leaves the form and the run alone. Any other phase only fills the form.
+ *
+ * @returns void
+ */
+function zrDefault() {
+  if (zrPhase !== 'paused' && zrPhase !== 'stopped') {
+    zrApplyDefaults();
+    return;
+  }
+  swal({
+    title:"<?=_('Use the default settings?')?>",
+    text:"<?=_('The paused or stopped run will be cleared.')?>",
+    type:'warning',
+    showCancelButton:true,
+    confirmButtonText:"<?=_('Default')?>",
+    cancelButtonText:"<?=_('Cancel')?>"
+  }, function(isConfirm) {
+    if (!isConfirm) return;
+    $.ajax({
+      url: zrURL,
+      type: 'POST',
+      dataType: 'json',
+      data: {csrf_token: csrf_token, action: 'defaults'}
+    }).done(function(data) {
+      if (!data.ok) { zrFail(data); return; }
+      location.reload();
+    }).fail(function() { zrFail({}); });
+  });
 }
 
 var zrResumeQuiet = false;
@@ -1197,6 +1381,9 @@ function zrResumeSend() {
 }
 
 $(function() {
+  if (typeof caPluginUpdateCheck === 'function') {
+    caPluginUpdateCheck('zfs.rewrite.plg', {name: 'ZFS Rewrite'});
+  }
   $('#zr-resume').switchButton({show_labels: false, clear: false, width: 36, height: 18, button_width: 18});
   var $resumeKnob = $('#zr-resume-wrap .switch-button-background');
   $resumeKnob.attr({tabindex: '0', role: 'switch', 'aria-checked': $('#zr-resume').prop('checked') ? 'true' : 'false', 'aria-labelledby': 'zr-resume-caption'});
@@ -1265,6 +1452,17 @@ $(function() {
   $('#zr-root, #zr-custom-root').on('change', zrRootChanged);
   $('#zr-min').on('change', zrMinChanged);
   $('#zr-start').on('click', function() { zrStart(false); });
+  $('#zr-pool-info').on('click', zrShowPools);
+  $('#zr-pool-close').on('click', zrHidePools);
+  $('#zr-pool-dialog').on('mousedown', function(event) {
+    if (event.target === this) zrHidePools();
+  });
+  $('#zr-pool-dialog').on('keydown', function(event) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      zrHidePools();
+    }
+  });
   $('#zr-reset').on('click', zrConfirmReset);
   $('#zr-stop').on('click', zrConfirmStop);
   $('#zr-save').on('click', zrSave);

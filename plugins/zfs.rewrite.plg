@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
-<!ENTITY version   "2026.12.08">
-<!ENTITY md5       "c9c226e79c0ea544ce99f2a6897e5f54">
+<!ENTITY version   "2026.12.08a">
+<!ENTITY md5       "5dd1bb148b190e929396b093a818913e">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -11,6 +11,17 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="6.12.0">
 <CHANGES>
+###2026.12.08a
+- Pool Information opens a table of every pool with allocated space, free space, and fragmentation.
+- While the array is stopped, the page shows a notice instead of the controls.
+- Array stop waits until the current file finishes before continuing.
+- Resume when the array starts sits above the status block. The action buttons wrap under the status line.
+- Saving settings while a run is paused or stopped asks before wiping progress. Default clears a paused or stopped run.
+- Start, Resume, and Start over ask you to save or cancel unsaved settings first.
+- The saved path stays listed. Current pool allocation follows the saved path, including when no run has started yet.
+- Status updates publish right away after clear, save, and rewrite exit. Community Applications can check for plugin updates on this page.
+- Installing or updating restarts a running status publisher. If a rewrite is in progress, the install prints a note to stop and resume that run.
+
 ###2026.12.08
 - The error count turns red when it is above zero. Clicking it opens a scrolling list of failed files.
 - Exit 1 is shown as General I/O error. Exit 2 is shown as Invalid Option (File Not found).
@@ -48,6 +59,52 @@ The package.
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;-x86_64-1.txz" Run="upgradepkg --install-new --reinstall">
 <URL>https://raw.githubusercontent.com/&github;/main/archive/&name;-&version;-x86_64-1.txz</URL>
 <MD5>&md5;</MD5>
+</FILE>
+
+<FILE Run="/usr/bin/php">
+<INLINE>
+<![CDATA[
+<?php
+$_SERVER['DOCUMENT_ROOT'] = '/usr/local/emhttp';
+require '/usr/local/emhttp/plugins/zfs.rewrite/include/common.php';
+
+$found = false;
+foreach (glob('/proc/[0-9]*', GLOB_ONLYDIR) ?: [] as $dir) {
+  $pid = (int)basename($dir);
+  if ($pid <= 1) {
+    continue;
+  }
+  $cmd = str_replace("\0", ' ', (string)@file_get_contents($dir . '/cmdline'));
+  if (!str_contains($cmd, 'zfs-rewrite-publish.php')) {
+    continue;
+  }
+  posix_kill($pid, SIGTERM);
+  $found = true;
+}
+
+if ($found) {
+  @unlink('/var/run/zfs.rewrite-publish.pid');
+  usleep(500000);
+  foreach (glob('/proc/[0-9]*', GLOB_ONLYDIR) ?: [] as $dir) {
+    $pid = (int)basename($dir);
+    if ($pid <= 1) {
+      continue;
+    }
+    $cmd = str_replace("\0", ' ', (string)@file_get_contents($dir . '/cmdline'));
+    if (str_contains($cmd, 'zfs-rewrite-publish.php')) {
+      posix_kill($pid, SIGKILL);
+    }
+  }
+  @unlink('/var/run/zfs.rewrite-publish.pid');
+  zr_publish_start();
+}
+
+if (zr_running()['running']) {
+  echo "**** note - you may need to stop and resume the current run for this update to take effect ***\n";
+}
+?>
+]]>
+</INLINE>
 </FILE>
 
 <FILE Run="/bin/bash">
