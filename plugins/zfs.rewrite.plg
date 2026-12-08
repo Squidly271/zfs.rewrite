@@ -20,6 +20,7 @@
 - Start, Resume, and Start over ask you to save or cancel unsaved settings first.
 - The saved path stays listed. Current pool allocation follows the saved path, including when no run has started yet.
 - Status updates publish right away after clear, save, and rewrite exit. Community Applications can check for plugin updates on this page.
+- Installing or updating restarts a running status publisher. If a rewrite is in progress, the install prints a note to stop and resume that run.
 
 ###2026.12.08
 - The error count turns red when it is above zero. Clicking it opens a scrolling list of failed files.
@@ -58,6 +59,52 @@ The package.
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;-x86_64-1.txz" Run="upgradepkg --install-new --reinstall">
 <URL>https://raw.githubusercontent.com/&github;/main/archive/&name;-&version;-x86_64-1.txz</URL>
 <MD5>&md5;</MD5>
+</FILE>
+
+<FILE Run="/usr/bin/php">
+<INLINE>
+<![CDATA[
+<?php
+$_SERVER['DOCUMENT_ROOT'] = '/usr/local/emhttp';
+require '/usr/local/emhttp/plugins/zfs.rewrite/include/common.php';
+
+$found = false;
+foreach (glob('/proc/[0-9]*', GLOB_ONLYDIR) ?: [] as $dir) {
+  $pid = (int)basename($dir);
+  if ($pid <= 1) {
+    continue;
+  }
+  $cmd = str_replace("\0", ' ', (string)@file_get_contents($dir . '/cmdline'));
+  if (!str_contains($cmd, 'zfs-rewrite-publish.php')) {
+    continue;
+  }
+  posix_kill($pid, SIGTERM);
+  $found = true;
+}
+
+if ($found) {
+  @unlink('/var/run/zfs.rewrite-publish.pid');
+  usleep(500000);
+  foreach (glob('/proc/[0-9]*', GLOB_ONLYDIR) ?: [] as $dir) {
+    $pid = (int)basename($dir);
+    if ($pid <= 1) {
+      continue;
+    }
+    $cmd = str_replace("\0", ' ', (string)@file_get_contents($dir . '/cmdline'));
+    if (str_contains($cmd, 'zfs-rewrite-publish.php')) {
+      posix_kill($pid, SIGKILL);
+    }
+  }
+  @unlink('/var/run/zfs.rewrite-publish.pid');
+  zr_publish_start();
+}
+
+if (zr_running()['running']) {
+  echo "**** note - you may need to stop and resume the current run for this update to take effect ***\n";
+}
+?>
+]]>
+</INLINE>
 </FILE>
 
 <FILE Run="/bin/bash">
