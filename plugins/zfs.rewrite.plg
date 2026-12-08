@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
-<!ENTITY version   "2026.12.08a">
-<!ENTITY md5       "5dd1bb148b190e929396b093a818913e">
+<!ENTITY version   "2026.12.08b">
+<!ENTITY md5       "8c805bac2e8427a999bf1fd89f927615">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -11,6 +11,9 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="6.12.0">
 <CHANGES>
+###2026.12.08b
+- Add a short README that explains when to use ZFS Rewrite.
+
 ###2026.12.08a
 - Pool Information opens a table of every pool with allocated space, free space, and fragmentation.
 - While the array is stopped, the page shows a notice instead of the controls.
