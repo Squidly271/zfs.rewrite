@@ -12,6 +12,14 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/include/common.php';
 
+/**
+ * Report whether a path is a mount point.
+ *
+ * Uses mountpoint -q from /usr/bin or /bin. When that binary is missing, a directory counts as mounted so resume is not blocked on a system without the helper.
+ *
+ * @param string $path Path to test.
+ * @return bool True when the path is a mount point.
+ */
 function zr_mountpoint(string $path): bool
 {
     $mountpoint = '/usr/bin/mountpoint';
@@ -26,6 +34,14 @@ function zr_mountpoint(string $path): bool
     return $exit === 0;
 }
 
+/**
+ * Report whether a path is on a mounted filesystem.
+ *
+ * The path itself is tested, then each parent, stopping at /mnt. A missing directory is false. The walk does not continue above /mnt.
+ *
+ * @param string $path File or directory path. A trailing slash is ignored.
+ * @return bool True when the path or a parent through /mnt is a mount point.
+ */
 function zr_path_mounted(string $path): bool
 {
     $path = rtrim($path, '/');
@@ -45,6 +61,16 @@ function zr_path_mounted(string $path): bool
     return false;
 }
 
+/**
+ * Decide whether auto-resume should wait, stop, or continue.
+ *
+ * Null means the array is Started, appdata is mounted, and the rewrite root is mounted.
+ * stopped means the array is Stopped or Stopping, and the caller should exit without logging an error.
+ * Any other string is a reason to keep waiting, or to log and give up once the deadline passes.
+ *
+ * @param string $root Saved rewrite root.
+ * @return string|null Null when resume may launch. stopped when the array is down. Otherwise a wait reason.
+ */
 function zr_resume_wait_reason(string $root): ?string
 {
     $var = @parse_ini_file('/var/local/emhttp/var.ini');
@@ -64,6 +90,14 @@ function zr_resume_wait_reason(string $root): ?string
     return null;
 }
 
+/**
+ * Continue an unfinished run after the array starts.
+ *
+ * Exits immediately when auto-resume is off, another resume holds the lock,
+ * a rewrite is already running, the saved run is finished, or the user stopped
+ * it on the page. Otherwise it waits up to 180 seconds for the array and the
+ * root to be mounted, then launches the saved settings without a reset.
+ */
 $cfg = zr_read_cfg();
 if (($cfg['auto_resume'] ?? 'no') !== 'yes') {
     exit(0);

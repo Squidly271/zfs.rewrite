@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
-<!ENTITY version   "2026.12.06b">
-<!ENTITY md5       "0cc952260562a65fcf9a8b50882854ee">
+<!ENTITY version   "2026.12.06c">
+<!ENTITY md5       "6baa3c7feb55567777782fa165c71161">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -11,6 +11,13 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="6.12.0">
 <CHANGES>
+###2026.12.06c
+- Show every rewrite error, and put the error count beside the current file.
+- Sort largest to smallest or oldest to newest, for the whole tree or each top-level folder.
+- A custom path browses folders on ZFS volumes.
+- Resume when the array starts is a switch in the status row. Moving it saves that setting.
+- Skip snapshot blocks sends -S. Save stays grey until a setting changes.
+
 ###2026.12.06b
 - One background script publishes the page status. Each open tab listens.
 

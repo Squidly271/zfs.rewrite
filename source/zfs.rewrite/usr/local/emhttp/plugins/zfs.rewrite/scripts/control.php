@@ -10,6 +10,16 @@
 ##################################
 declare(strict_types=1);
 
+/**
+ * Change a run from the page, or from array shutdown.
+ *
+ * POST action is save, start, stop, abandon, or resume. save and start take the form fields.
+ * resume stores only auto_resume, yes or no, and leaves the other settings alone.
+ * start may include reset=yes. stop asks the rewrite to exit after the current file.
+ * abandon deletes saved progress when nothing is running.
+ *
+ * The command line accepts only --array-stop, which writes an array stop.
+ */
 require_once dirname(__DIR__) . '/include/common.php';
 
 if (PHP_SAPI === 'cli') {
@@ -58,6 +68,10 @@ if ($action === 'save' || $action === 'start') {
 
 if ($action === 'stop') {
     echo json_encode(zr_request_stop('user'));
+    exit;
+}
+if ($action === 'resume') {
+    echo json_encode(zr_set_auto_resume((string)($_POST['auto_resume'] ?? '')));
     exit;
 }
 

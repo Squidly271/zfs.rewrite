@@ -17,6 +17,7 @@ require_once '/usr/local/emhttp/plugins/zfs.rewrite/include/common.php';
 $cfg = zr_read_cfg();
 $mounts = zr_mountpoints();
 $mountPaths = array_column($mounts, 'mountpoint');
+$volumes = zr_zfs_volumes($mountPaths);
 $rootKnown = in_array($cfg['root'], $mountPaths, true);
 $minPresets = ['auto', '0', '512K', '1M', '2M', '4M', '8M', '1G', '2G'];
 $minKnown = in_array($cfg['min_size'], $minPresets, true);
@@ -24,14 +25,23 @@ $rootWarning = zr_root_warning($cfg['root']);
 $zfsMissing = zr_zfs_bin() === null;
 ?>
 <link type="text/css" rel="stylesheet" href="<?autov('/plugins/zfs.rewrite/styles/zfs.rewrite.css')?>">
+<link type="text/css" rel="stylesheet" href="<?autov('/webGui/styles/jquery.filetree.css')?>">
+<link type="text/css" rel="stylesheet" href="<?autov('/webGui/styles/jquery.switchbutton.css')?>">
 
-<div id="title" class="nocontrol">_(Status)_</div>
 <div id="zr-degraded"></div>
 <div id="zr-status">
   <div id="zr-status-top">
     <div id="zr-status-line">_(Loading status)_…</div>
-    <a id="zr-pool-link" class="zr-btn zr-off" href="#"><?=_('Pool Information')?></a>
-    <div id="zr-status-count"></div>
+    <div id="zr-actions">
+      <input type="button" class="zr-btn" id="zr-start" value="_(Start)_">
+      <input type="button" class="zr-btn" id="zr-reset" value="_(Start over)_" disabled>
+      <input type="button" class="zr-btn" id="zr-stop" value="_(Stop)_">
+      <a id="zr-pool-link" class="zr-btn zr-off" href="#"><?=_('Pool Information')?></a>
+      <span id="zr-resume-wrap" title="<?=htmlspecialchars(_('After the array starts, continue an unfinished live run from the saved marker. A run you stopped on this page stays stopped. A finished run stays finished.'), ENT_QUOTES, 'UTF-8')?>">
+        <input type="checkbox" id="zr-resume"<?=$cfg['auto_resume'] === 'yes' ? ' checked' : ''?>>
+        <span id="zr-resume-caption"><?=_('Resume when the array starts')?></span>
+      </span>
+    </div>
   </div>
   <div id="zr-status-detail"></div>
   <div id="zr-bar" class="usage-bar"><span id="zr-bar-fill" class="greenbar"></span></div>
@@ -57,18 +67,15 @@ $zfsMissing = zr_zfs_bin() === null;
     <div class="zr-stat zr-stat-wide"><span class="zr-stat-label">Current file</span><div class="zr-stat-file"><span class="zr-stat-value"></span></div></div>
   </div>
 </div>
+<div id="zr-error-count" class="zr-empty"><div class="zr-stat"><span class="zr-stat-label">_(Errors)_</span><span class="zr-stat-value"></span></div></div>
 <div id="zr-current"></div>
 <div id="zr-error"></div>
 <div id="zr-warn"><?=htmlspecialchars($rootWarning, ENT_QUOTES, 'UTF-8')?></div>
 <?php if ($zfsMissing): ?>
 <div id="zr-zfs-missing">_(zfs was not found. Install ZFS before starting a run.)_</div>
 <?php endif; ?>
-<div id="zr-actions">
-  <input type="button" class="zr-btn" id="zr-start" value="_(Start)_">
-  <input type="button" class="zr-btn" id="zr-reset" value="_(Start over)_" disabled>
-  <input type="button" class="zr-btn" id="zr-stop" value="_(Stop)_">
-</div>
-
+<script src="<?autov('/webGui/javascript/jquery.filetree.js')?>" charset="utf-8"></script>
+<script src="<?autov('/webGui/javascript/jquery.switchbutton.js')?>"></script>
 <form id="zr-form">
 <div class="zr-option">
 	<label class="zr-option-label" for="zr-root">_(Root path)_</label>
@@ -79,7 +86,8 @@ $zfsMissing = zr_zfs_bin() === null;
 	<option value="__custom__"<?=$rootKnown ? '' : ' selected'?>><?=_('Custom path')?></option>
 	</select>
 	<input class="zr-control<?=$rootKnown ? ' zr-off' : ''?>" type="text" id="zr-custom-root" name="root_custom" value="<?=htmlspecialchars($rootKnown ? '' : $cfg['root'], ENT_QUOTES, 'UTF-8')?>" placeholder="/mnt/storage">
-	<p class="zr-note"><?=_('Walk this directory. Pick the ZFS dataset mount. /mnt/user and /mnt/disk are the wrong path for zfs rewrite.')?></p>
+	<div id="zr-picker" class="<?=$rootKnown ? 'zr-off' : ''?>"></div>
+	<p class="zr-note"><?=_('Walk this directory. Custom path browses folders on the ZFS volumes. /mnt/user and /mnt/disk are the wrong path for zfs rewrite.')?></p>
 </div>
 <div class="zr-option">
 	<label class="zr-option-label" for="zr-min">_(Minimum size)_</label>
@@ -93,6 +101,22 @@ $zfsMissing = zr_zfs_bin() === null;
 	<p class="zr-note"><?=_('auto uses recordsize × data drives × 1.5 on raidz, and recordsize × 1.5 otherwise. Each file is compared with its own dataset. You can also pass a size such as 512K, 1M, or 2G.')?></p>
 </div>
 <div class="zr-option">
+	<label class="zr-option-label" for="zr-order">_(Rewrite order)_</label>
+	<select class="zr-control" id="zr-order" name="order">
+	<?=mk_option($cfg['order'] ?? 'largest', 'largest', _('Largest to smallest'))?>
+	<?=mk_option($cfg['order'] ?? 'largest', 'oldest', _('Oldest to newest'))?>
+	</select>
+	<p class="zr-note"><?=_('Largest to smallest does the biggest files first. Oldest to newest does the oldest files first.')?></p>
+</div>
+<div class="zr-option">
+	<label class="zr-option-label" for="zr-scope">_(Apply order to)_</label>
+	<select class="zr-control" id="zr-scope" name="order_scope">
+	<?=mk_option($cfg['order_scope'] ?? 'tree', 'tree', _('Entire tree'))?>
+	<?=mk_option($cfg['order_scope'] ?? 'tree', 'folder', _('Individual folders'))?>
+	</select>
+	<p class="zr-note"><?=_('Entire tree sorts every file together. Individual folders sorts the files under each top-level folder, then rewrites that folder before the next one.')?></p>
+</div>
+<div class="zr-option">
 	<label class="zr-option-label" for="zr-sleep">_(Sleep between files (ms))_</label>
 	<input class="zr-control" type="number" id="zr-sleep" name="sleep_ms" min="0" max="3600000" step="1" value="<?=htmlspecialchars($cfg['sleep_ms'], ENT_QUOTES, 'UTF-8')?>">
 	<p class="zr-note"><?=_('Wait this many milliseconds after a rewrite returns, before the next file. Use 0 for no wait.')?></p>
@@ -103,18 +127,20 @@ $zfsMissing = zr_zfs_bin() === null;
 	<?=mk_option($cfg['physical'], 'yes', _('Yes'))?>
 	<?=mk_option($cfg['physical'], 'no', _('No'))?>
 	</select>
-	<p class="zr-note"><?=_('On keeps the original date on each block. The next backup then skips the file. Off makes the backup copy the rewritten file. Use off after a compression change if the backup should get the new copy.')?></p>
+	<p class="zr-note"><?=_('Perform physical rewrite, preserving logical birth time of blocks. By default, rewrite updates logical birth times, making blocks appear as modified in snapshots and incremental send streams. Physical rewrite preserves logical birth times, avoiding unnecessary inclusion in incremental streams. Raw incremental streams of encrypted datasets, sent with zfs send -w, still include the rewritten blocks, since rewriting an encrypted block gives it a new IV and MAC.')?></p>
 </div>
 <div class="zr-option">
-	<label class="zr-option-label" for="zr-resume">_(Resume when the array starts)_</label>
-	<select class="zr-control" id="zr-resume" name="auto_resume">
-	<?=mk_option($cfg['auto_resume'], 'no', _('No'))?>
-	<?=mk_option($cfg['auto_resume'], 'yes', _('Yes'))?>
+	<label class="zr-option-label" for="zr-skip">_(Skip snapshot blocks)_</label>
+	<select class="zr-control" id="zr-skip" name="skip_snapshots">
+	<?=mk_option($cfg['skip_snapshots'] ?? 'yes', 'yes', _('Yes'))?>
+	<?=mk_option($cfg['skip_snapshots'] ?? 'yes', 'no', _('No'))?>
 	</select>
-	<p class="zr-note"><?=_('After the array starts, continue an unfinished live run from the saved marker. A run you stopped on this page stays stopped. A finished run stays finished.')?></p>
+	<p class="zr-note"><?=_('Skip blocks that are shared with snapshots. Blocks created before the most recent snapshot are shared with that snapshot. Rewriting these blocks would create new copies, leaving the old copies for the snapshot and increasing space usage. This flag prevents such expansion by skipping snapshot-shared blocks.')?></p>
 </div>
 <div class="zr-option-actions">
-	<input type="button" class="zr-btn" id="zr-save" value="_(Save)_">
+	<input type="button" class="zr-btn" id="zr-save" value="_(Save)_" disabled>
+	<input type="button" class="zr-btn zr-off" id="zr-cancel" value="_(Cancel)_">
+	<input type="button" class="zr-btn" id="zr-default" value="_(Default)_">
 </div>
 </form>
 
@@ -125,11 +151,24 @@ var zrPublishURL = '/plugins/zfs.rewrite/scripts/publish-start.php';
 var zrFeed = null;
 var zrFeedTimer = null;
 var zrPhase = '';
+var zrSavedOrder = <?=json_encode($cfg['order'] ?? 'largest', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS)?>;
+var zrSavedScope = <?=json_encode($cfg['order_scope'] ?? 'tree', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS)?>;
+var zrDefaults = <?=json_encode(zr_defaults(), JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS)?>;
+var zrFormSaved = '';
 var zrMarkerRoot = '';
 var zrClearedRoot = '';
 var zrRootHold = null;
 var zrRootQuiet = false;
+var zrPickerReady = false;
+var zrVolumes = <?=json_encode($volumes, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS)?>;
 
+/**
+ * Remember the root dropdown and the custom path box.
+ *
+ * The pair is what Cancel restores, and what a confirmed path change replaces.
+ *
+ * @returns {select: string, custom: string} select is the dropdown value. custom is the text box.
+ */
 function zrCaptureRoot() {
   return {
     select: $('#zr-root').val(),
@@ -137,17 +176,84 @@ function zrCaptureRoot() {
   };
 }
 
+/**
+ * Return the path from a remembered dropdown pair.
+ *
+ * When select is __custom__, the custom text is returned with surrounding whitespace removed. A missing pair returns an empty string.
+ *
+ * @param {{select: string, custom: string}|null} hold Pair from zrCaptureRoot(), or null.
+ * @returns string The path that pair would submit.
+ */
 function zrResolveRoot(hold) {
   if (!hold) return '';
   if (hold.select === '__custom__') return $.trim(hold.custom || '');
   return hold.select;
 }
 
+/**
+ * Show or hide the custom path box.
+ *
+ * The box and the folder browser are shown only when the dropdown value is __custom__. The browser is built the first time it is shown. The path warning is refreshed from the path that is now selected.
+ *
+ * @returns void
+ */
 function zrShowRoot() {
-  $('#zr-custom-root').toggleClass('zr-off', $('#zr-root').val() !== '__custom__');
+  var custom = $('#zr-root').val() === '__custom__';
+  $('#zr-custom-root, #zr-picker').toggleClass('zr-off', !custom);
+  if (custom) zrPickerOpen();
   zrWarn();
 }
 
+/**
+ * Build the custom-path folder browser once.
+ *
+ * The browser lists ZFS volumes and the folders under them. Clicking a folder writes that path into the custom box and runs the path change. The picker root and a path outside the volumes are ignored. A disabled form does not accept a click.
+ *
+ * @returns void
+ */
+function zrPickerOpen() {
+  if (zrPickerReady) return;
+  zrPickerReady = true;
+  $('#zr-picker').fileTree({
+    root: '/mnt/',
+    top: '/mnt/',
+    script: '/plugins/zfs.rewrite/scripts/browse.php',
+    allowBrowsing: true
+  }, function() {}, function(path) {
+    if ($('#zr-root').prop('disabled')) return;
+    path = $.trim(path || '').replace(/\/+$/, '');
+    if (!zrOnVolume(path)) return;
+    if ($('#zr-custom-root').val() === path) return;
+    $('#zr-custom-root').val(path).trigger('change');
+  });
+}
+
+/**
+ * Report whether a path is on a ZFS volume.
+ *
+ * The path matches a volume exactly, or sits under one. A blank path does not match.
+ *
+ * @param {string} path Path to test.
+ * @returns boolean True when the path is on a volume.
+ */
+function zrOnVolume(path) {
+  path = $.trim(path || '').replace(/\/+$/, '');
+  if (!path) return false;
+  for (var i = 0; i < zrVolumes.length; i++) {
+    var volume = String(zrVolumes[i] || '').replace(/\/+$/, '');
+    if (volume && (path === volume || path.indexOf(volume + '/') === 0)) return true;
+  }
+  return false;
+}
+
+/**
+ * Put a remembered dropdown pair back into the form.
+ *
+ * zrRootQuiet is set while the values are written, so the change handler does not treat the restore as a new user edit.
+ *
+ * @param {{select: string, custom: string}|null} hold Pair to restore. Null does nothing.
+ * @returns void
+ */
 function zrApplyRoot(hold) {
   if (!hold) return;
   zrRootQuiet = true;
@@ -157,11 +263,26 @@ function zrApplyRoot(hold) {
   zrRootQuiet = false;
 }
 
+/**
+ * Report whether the selected path would abandon a paused or stopped run.
+ *
+ * True when the phase is paused or stopped, a marker root is known, and the selected path is different from that root and from a path already confirmed in this page view.
+ *
+ * @returns boolean True when the user must confirm the path change.
+ */
 function zrNeedsPathConfirm() {
   var next = zrRootValue();
   return (zrPhase === 'paused' || zrPhase === 'stopped') && zrMarkerRoot !== '' && next !== '' && next !== zrMarkerRoot && next !== zrClearedRoot;
 }
 
+/**
+ * Clear saved progress, then continue.
+ *
+ * Posts action abandon. On success the phase becomes idle and status is loaded again. On failure the previous root is restored and an error is shown.
+ *
+ * @param {function(): void} [done] Called after the clear succeeds.
+ * @returns void
+ */
 function zrAbandon(done) {
   $.ajax({
     url: zrURL,
@@ -186,6 +307,14 @@ function zrAbandon(done) {
   });
 }
 
+/**
+ * Ask before a path change abandons progress.
+ *
+ * When no confirmation is needed, done runs immediately. Confirming clears progress and then runs done. Cancelling the dialog does not run done.
+ *
+ * @param {function(): void} done Called when the path may be used.
+ * @returns void
+ */
 function zrConfirmPath(done) {
   if (!zrNeedsPathConfirm()) {
     done();
@@ -206,6 +335,15 @@ function zrConfirmPath(done) {
   });
 }
 
+/**
+ * Apply a change of the root dropdown or the custom path.
+ *
+ * A quiet restore returns after updating the custom box.
+ * A change that does not abandon a run becomes the held root and loads status for that path.
+ * A change that would abandon a run asks first. Cancel restores the held root.
+ *
+ * @returns void
+ */
 function zrRootChanged() {
   zrShowRoot();
   if (zrRootQuiet) return;
@@ -233,15 +371,36 @@ function zrRootChanged() {
   });
 }
 
+/**
+ * Show or hide the custom size box.
+ *
+ * The box is shown only when the minimum-size dropdown value is custom.
+ *
+ * @returns void
+ */
 function zrMinChanged() {
   $('#zr-custom-size').toggleClass('zr-off', $('#zr-min').val() !== 'custom');
 }
 
+/**
+ * Return the path currently selected on the form.
+ *
+ * A custom selection returns the text box with surrounding whitespace removed. Any other selection returns the dropdown value.
+ *
+ * @returns string Selected root path.
+ */
 function zrRootValue() {
   if ($('#zr-root').val() === '__custom__') return $.trim($('#zr-custom-root').val());
   return $('#zr-root').val();
 }
 
+/**
+ * Show a warning when the selected path cannot be rewritten.
+ *
+ * A user share and an array disk mount set the warning text. A custom path that is not on a ZFS volume does too. Any other path clears it.
+ *
+ * @returns void
+ */
 function zrWarn() {
   var root = zrRootValue();
   var warn = '';
@@ -249,10 +408,20 @@ function zrWarn() {
     warn = "<?=_('This path is a user share. zfs rewrite needs the dataset mount, such as /mnt/storage, not /mnt/user.')?>";
   } else if (/^\/mnt\/disk[0-9]+(\/|$)/.test(root)) {
     warn = "<?=_('This path is an array disk mount. zfs rewrite needs the dataset mount, not /mnt/disk.')?>";
+  } else if ($('#zr-root').val() === '__custom__' && root && !zrOnVolume(root)) {
+    warn = "<?=_('This path is not on a ZFS volume. Choose a folder under a volume such as /mnt/storage.')?>";
   }
   $('#zr-warn').text(warn);
 }
 
+/**
+ * Collect the form fields for a save or start post.
+ *
+ * The csrf token is included. When reset is true, the post also sends reset=yes so the server discards saved progress.
+ *
+ * @param {boolean} [reset] True to request a fresh scan.
+ * @returns {csrf_token: string, root: string, root_custom: string, min_size: string, min_size_custom: string, order: string, order_scope: string, sleep_ms: string, physical: string, skip_snapshots: string, auto_resume: string, reset?: string}
+ */
 function zrFields(reset) {
   var data = {
     csrf_token: csrf_token,
@@ -260,35 +429,114 @@ function zrFields(reset) {
     root_custom: $.trim($('#zr-custom-root').val()),
     min_size: $('#zr-min').val(),
     min_size_custom: $.trim($('#zr-custom-size').val()),
+    order: $('#zr-order').val(),
+    order_scope: $('#zr-scope').val(),
     sleep_ms: $('#zr-sleep').val(),
     physical: $('#zr-physical').val(),
-    auto_resume: $('#zr-resume').val()
+    skip_snapshots: $('#zr-skip').val(),
+    auto_resume: $('#zr-resume').prop('checked') ? 'yes' : 'no'
   };
   if (reset) data.reset = 'yes';
   return data;
 }
 
+/**
+ * Post an action to control.php.
+ *
+ * The body is zrFields() plus the action name.
+ *
+ * @param {string} action save, start, or stop.
+ * @param {boolean} [reset] True when action start should scan again.
+ * @returns jqXHR The POST request.
+ */
 function zrPost(action, reset) {
   var data = zrFields(reset);
   data.action = action;
   return $.ajax({url: zrURL, type: 'POST', dataType: 'json', data: data});
 }
 
+/**
+ * Show an error dialog.
+ *
+ * data.error is shown when it is a non-empty string. Otherwise the dialog says the request failed.
+ *
+ * @param {Object} [data] Response body. May be empty.
+ * @returns void
+ */
 function zrFail(data) {
   var text = (data && data.error) ? data.error : "<?=_('The request failed.')?>";
   swal({title:"<?=_('ZFS Rewrite')?>", text:text, type:'error', html:false});
 }
 
-function zrSave() {
-  zrConfirmPath(function() {
-    zrPost('save', false).done(function(data) {
-      if (!data.ok) { zrFail(data); return; }
-      if (data.warning) $('#zr-warn').text(data.warning);
-      swal({title:"<?=_('Saved')?>", text:"<?=_('Settings saved.')?>", type:'success', timer:1400, showConfirmButton:false});
-    }).fail(function() { zrFail({}); });
+/**
+ * Report whether a rewrite-order change needs a warning.
+ *
+ * True when the rewrite order or where it applies differs from the last save, and the run is paused or stopped. A finished or idle page does not warn.
+ *
+ * @returns boolean True when saving should explain that the current list stays as it is.
+ */
+function zrOrderNeedsNotice() {
+  var paused = zrPhase === 'paused' || zrPhase === 'stopped';
+  return paused && ($('#zr-order').val() !== zrSavedOrder || $('#zr-scope').val() !== zrSavedScope);
+}
+
+/**
+ * Warn before saving a new rewrite order, or a new place to apply it, onto a paused or stopped run.
+ *
+ * When no warning is needed, done runs immediately. Saving continues the save. Cancelling leaves the form unsaved.
+ *
+ * @param {function(): void} done Called when the save may continue.
+ * @returns void
+ */
+function zrConfirmOrder(done) {
+  if (!zrOrderNeedsNotice()) {
+    done();
+    return;
+  }
+  swal({
+    title:"<?=_('Rewrite order')?>",
+    text:"<?=_('This order will not change the current run. Start over to scan a new list.')?>",
+    type:'warning',
+    showCancelButton:true,
+    confirmButtonText:"<?=_('Save')?>",
+    cancelButtonText:"<?=_('Cancel')?>"
+  }, function(isConfirm) {
+    if (!isConfirm) return;
+    done();
   });
 }
 
+/**
+ * Save the form.
+ *
+ * A path change that would abandon progress is confirmed first. A rewrite-order or folder-scope change on a paused or stopped run is confirmed next. A successful save shows a short dialog and remembers those saved choices. A server warning replaces the path warning.
+ *
+ * @returns void
+ */
+function zrSave() {
+  zrConfirmPath(function() {
+    zrConfirmOrder(function() {
+      zrPost('save', false).done(function(data) {
+        if (!data.ok) { zrFail(data); return; }
+        zrSavedOrder = $('#zr-order').val();
+        zrSavedScope = $('#zr-scope').val();
+        zrFormSaved = zrFormState();
+        zrDirty();
+        if (data.warning) $('#zr-warn').text(data.warning);
+        swal({title:"<?=_('Saved')?>", text:"<?=_('Settings saved.')?>", type:'success', timer:1400, showConfirmButton:false});
+      }).fail(function() { zrFail({}); });
+    });
+  });
+}
+
+/**
+ * Start or resume a run.
+ *
+ * Start and Start over are disabled while the request is in flight. A failure shows an error. Status is loaded again when the request finishes, whether it succeeded or not.
+ *
+ * @param {boolean} reset True to discard saved progress and scan again.
+ * @returns void
+ */
 function zrStart(reset) {
   zrConfirmPath(function() {
     $('#zr-start, #zr-reset').prop('disabled', true);
@@ -300,6 +548,13 @@ function zrStart(reset) {
   });
 }
 
+/**
+ * Ask before starting over from a new scan.
+ *
+ * Confirming calls zrStart(true). Cancelling leaves the run marker in place.
+ *
+ * @returns void
+ */
 function zrConfirmReset() {
   swal({
     title:"<?=_('Start over?')?>",
@@ -314,6 +569,13 @@ function zrConfirmReset() {
   });
 }
 
+/**
+ * Ask before stopping after the current file.
+ *
+ * The dialog states that the file in progress will finish and that the zfs rewrite command is not killed. Confirming posts action stop and then loads status.
+ *
+ * @returns void
+ */
 function zrConfirmStop() {
   swal({
     title:"<?=_('Stop after this file?')?>",
@@ -331,11 +593,86 @@ function zrConfirmStop() {
   });
 }
 
+/**
+ * Format an integer with thousands separators.
+ *
+ * A missing or zero value is formatted as 0.
+ *
+ * @param {number} n Count to format.
+ * @returns string Localized integer text.
+ */
 function zrNum(n) {
   return (n || 0).toLocaleString();
 }
 
+/**
+ * List the recorded failures, one path per line.
+ *
+ * errors is the full list. An older status that only has last_error uses that one row.
+ *
+ * @param {Object} data Status object. Uses errors and last_error.
+ * @returns string[] Lines of path and exit code.
+ */
+function zrErrorLines(data) {
+  var rows = (data && Array.isArray(data.errors)) ? data.errors : [];
+  if (!rows.length && data && data.last_error && data.last_error.path) rows = [data.last_error];
+  var lines = [];
+  $.each(rows, function(_, row) {
+    if (!row || !row.path) return;
+    var line = row.path;
+    if (row.exit_code !== undefined && row.exit_code !== null && row.exit_code !== '') line += ' (exit ' + row.exit_code + ')';
+    lines.push(line);
+  });
+  return lines;
+}
+
+/**
+ * Show the error count and every failure.
+ *
+ * The count card shares the current-file row and hides when there are no failures. The list is one line per recorded path.
+ *
+ * @param {Object} data Status object. Uses failed, errors, and last_error.
+ * @returns void
+ */
+var zrErrorCount = null;
+
+/**
+ * Return the error-count card, including after it has been lifted out of the report.
+ *
+ * The first lookup stores the node. Later lookups use that stored node, so a rebuild of the report can put the same card back.
+ *
+ * @returns JQuery The error-count card.
+ */
+function zrErrorCountNode() {
+  if (!zrErrorCount || !zrErrorCount.length) zrErrorCount = $('#zr-error-count');
+  return zrErrorCount;
+}
+
+function zrPaintErrors(data) {
+  var lines = zrErrorLines(data);
+  var count = Math.max(data && data.failed ? data.failed : 0, lines.length);
+  var $count = zrErrorCountNode();
+  $count.toggleClass('zr-empty', count < 1);
+  $count.find('.zr-stat-value').text(count ? zrNum(count) : '');
+  var $file = $('#zr-report > .zr-stats').has('.zr-stat-wide').last();
+  if ($file.length) {
+    $file.toggleClass('zr-file-row', count >= 1).append($count);
+  }
+  $('#zr-error').text(lines.join('\n'));
+}
+
+/**
+ * Draw the pool and work rows.
+ *
+ * Rows are grouped by their group field. A wide row is a file path, with extra shown beside it.
+ * When stats is empty, free_lines or free_line is drawn instead. An empty source clears the node.
+ *
+ * @param {JQuery} $node Element that receives the rows.
+ * @param {Object} data Status object. Uses stats, free_lines, and free_line.
+ * @returns void
+ */
 function zrPaintStats($node, data) {
+  zrErrorCountNode().detach();
   $node.empty();
   var stats = data.stats || [];
   if (!stats.length) {
@@ -374,6 +711,14 @@ function zrPaintStats($node, data) {
   $.each(groups, function(_, group) { $node.append(group); });
 }
 
+/**
+ * Format a remaining-seconds value as a short duration.
+ *
+ * Days and hours, then hours and minutes, then minutes, then seconds. Null and undefined return an empty string. A negative value is shown as 0 seconds.
+ *
+ * @param {number|null|undefined} seconds Remaining seconds from the status object.
+ * @returns string Duration text, or an empty string.
+ */
 function zrEta(seconds) {
   if (seconds === null || seconds === undefined) return '';
   var s = Math.max(0, seconds|0);
@@ -386,6 +731,14 @@ function zrEta(seconds) {
   return (seconds|0) + 's';
 }
 
+/**
+ * Point Pool Information at the pool page.
+ *
+ * The href is /Device?name= followed by the pool and #poolsummary. A name outside letters, digits, underscore, dot, colon, and dash hides the link.
+ *
+ * @param {string} pool Pool name. An empty string hides the link.
+ * @returns void
+ */
 function zrPoolLink(pool) {
   var $link = $('#zr-pool-link');
   if (!/^[A-Za-z0-9_.:-]+$/.test(pool || '')) {
@@ -395,10 +748,18 @@ function zrPoolLink(pool) {
   $link.attr('href', '/Device?name=' + encodeURIComponent(pool) + '#poolsummary').removeClass('zr-off');
 }
 
+/**
+ * Paint one status object onto the page.
+ *
+ * Updates the phase line, bar, clocks, stat rows, last error, degraded banner, and which buttons and fields are enabled.
+ * The Pool Information link prefers run_pool, then pool.
+ * Start is disabled while a run is going, the array is offline, or the pool is degraded. Stop is enabled only while a run is going and has not already been asked to stop.
+ *
+ * @param {Object} data Status object from zr_status() or from the publisher channel.
+ * @returns void
+ */
 function zrApply(data) {
   var phase = data.phase || 'idle';
-  var counts = data.total ? (zrNum(data.next_index) + ' / ' + zrNum(data.total)) : '';
-  var pct = (data.percent || 0) + '%';
   var line = '';
   var detail = '';
   if (phase === 'offline') {
@@ -426,8 +787,16 @@ function zrApply(data) {
   if (eta) detail = (detail ? detail + ' ' : '') + "<?=_('About')?> " + eta + ' ' + "<?=_('left.')?>";
   $('#zr-status-line').text(line);
   zrPoolLink(data.run_pool || data.pool || '');
-  $('#zr-status-count').text(counts ? (counts + ' · ' + pct) : '');
   $('#zr-status-detail').text(detail);
+  /**
+   * Show one clock value, or hide the row when the value is empty.
+   *
+   * The row with this id gets the text, and the zr-empty class when the text is empty.
+   *
+   * @param {string} id Element id of the fact row.
+   * @param {string} value Text to show.
+   * @returns void
+   */
   function zrFact(id, value) {
     var $fact = $('#' + id);
     $fact.toggleClass('zr-empty', !value);
@@ -441,11 +810,7 @@ function zrApply(data) {
   $('#zr-bar-fill').css('width', width + '%').empty();
   zrPaintStats($('#zr-report'), data);
   $('#zr-current').text((data.stats && data.stats.length) ? '' : (data.last_path && phase !== 'scanning' ? ("<?=_('Last completed')?>: " + data.last_path) : ''));
-  var err = '';
-  if (data.last_error && data.last_error.path) {
-    err = "<?=_('Last error')?>: " + data.last_error.path + ' (exit ' + data.last_error.exit_code + ')';
-  }
-  $('#zr-error').text(err);
+  zrPaintErrors(data);
   var $banner = $('#zr-degraded');
   if (data.degraded && data.pool) {
     $banner.addClass('zr-show').text("<?=_('Pool')?> " + data.pool + " <?=_('is degraded. A rewrite will not start until the pool is online.')?>");
@@ -464,24 +829,56 @@ function zrApply(data) {
   $('#zr-stop').prop('disabled', !running || phase === 'stopping');
   $('#zr-start').val(unfinished ? "<?=_('Resume')?>" : "<?=_('Start')?>");
   $('#zr-stop').val(phase === 'stopping' ? "<?=_('Stopping after this file')?>" : "<?=_('Stop')?>");
-  $('#zr-root, #zr-custom-root, #zr-min, #zr-custom-size, #zr-sleep, #zr-physical, #zr-resume, #zr-save').prop('disabled', running);
+  $('#zr-root, #zr-custom-root, #zr-min, #zr-custom-size, #zr-order, #zr-scope, #zr-sleep, #zr-physical, #zr-skip, #zr-cancel, #zr-default').prop('disabled', running);
+  $('#zr-picker').toggleClass('zr-locked', running);
+  zrDirty();
 }
 
+/**
+ * Load status once for the path selected on this tab.
+ *
+ * GET status.php with the current root. The response is passed to zrApply(). This is the one-shot load used for a path change, a button, and a published message whose saved root does not match this tab.
+ *
+ * @returns jqXHR The GET request.
+ */
 function zrRefresh() {
   var root = zrRootValue();
   $.getJSON(zrStatusURL, root ? {root: root} : {}).done(zrApply);
 }
 
+/**
+ * Restart the 45 second silence timer.
+ *
+ * If no channel message arrives before the timer fires, zrFeedStart() runs again. Each message and each start call restarts the same timer.
+ *
+ * @returns void
+ */
 function zrFeedArm() {
   if (zrFeedTimer) clearTimeout(zrFeedTimer);
   zrFeedTimer = setTimeout(zrFeedStart, 45000);
 }
 
+/**
+ * Ask the server to start the status publisher.
+ *
+ * POST publish-start.php. The server starts the script only when the saved pid is not already that script. The silence timer is armed before the request is sent.
+ *
+ * @returns void
+ */
 function zrFeedStart() {
   zrFeedArm();
   $.ajax({url: zrPublishURL, type: 'POST', dataType: 'json', data: {csrf_token: csrf_token}});
 }
 
+/**
+ * Subscribe to the status channel and paint each message.
+ *
+ * The channel is /sub/zfsrewrite over a websocket. Each message restarts the silence timer.
+ * A string message is parsed as JSON. A message that is not an object is ignored.
+ * When this tab's selected root differs from cfg_root and the form is still editable, status is loaded for the selected root instead of painting the saved-root message.
+ *
+ * @returns void
+ */
 function zrFeedListen() {
   zrFeed = new NchanSubscriber('/sub/zfsrewrite', {subscriber:'websocket'});
   zrFeed.on('message', function(data) {
@@ -506,17 +903,185 @@ function zrFeedListen() {
   zrFeed.start();
 }
 
+/**
+ * Return the form values that count as a saved or unsaved edit.
+ *
+ * Custom text is trimmed. The pieces are joined so one comparison can tell whether anything differs from the last saved form.
+ *
+ * @returns string A single snapshot of the editable fields.
+ */
+function zrFormState() {
+  return [
+    $('#zr-root').val(),
+    $.trim($('#zr-custom-root').val()),
+    $('#zr-min').val(),
+    $.trim($('#zr-custom-size').val()),
+    $('#zr-order').val(),
+    $('#zr-scope').val(),
+    String($('#zr-sleep').val()),
+    $('#zr-physical').val(),
+    $('#zr-skip').val()
+  ].join('\n');
+}
+
+/**
+ * Show Cancel and enable Save when the form differs from the last saved values.
+ *
+ * Cancel stays hidden and Save stays grey when the fields match zrFormSaved. Save also stays grey while a rewrite is running.
+ *
+ * @returns void
+ */
+function zrDirty() {
+  var clean = zrFormState() === zrFormSaved;
+  $('#zr-cancel').toggleClass('zr-off', clean);
+  $('#zr-save').prop('disabled', clean || $('#zr-root').prop('disabled'));
+}
+
+/**
+ * Discard unsaved edits.
+ *
+ * The page loads again, which restores the saved settings.
+ *
+ * @returns void
+ */
+function zrCancel() {
+  location.reload();
+}
+
+/**
+ * Fill the form with the built-in settings.
+ *
+ * The root uses the default path when that mount is in the list. Otherwise the custom path box holds it. Nothing is saved and a paused run is left in place. Cancel appears when the result differs from the saved form.
+ *
+ * @returns void
+ */
+function zrDefault() {
+  var root = zrDefaults.root || '/mnt/storage';
+  var known = $('#zr-root option').filter(function() { return this.value === root; }).length > 0;
+  zrRootQuiet = true;
+  if (known) {
+    $('#zr-root').val(root);
+    $('#zr-custom-root').val('');
+  } else {
+    $('#zr-root').val('__custom__');
+    $('#zr-custom-root').val(root);
+  }
+  var min = zrDefaults.min_size || 'auto';
+  if ($('#zr-min option').filter(function() { return this.value === min; }).length) {
+    $('#zr-min').val(min);
+    $('#zr-custom-size').val('');
+  } else {
+    $('#zr-min').val('custom');
+    $('#zr-custom-size').val(min);
+  }
+  $('#zr-order').val(zrDefaults.order || 'largest');
+  $('#zr-scope').val(zrDefaults.order_scope || 'tree');
+  $('#zr-sleep').val(zrDefaults.sleep_ms || '0');
+  $('#zr-physical').val(zrDefaults.physical || 'yes');
+  $('#zr-skip').val(zrDefaults.skip_snapshots || 'yes');
+  zrShowRoot();
+  zrMinChanged();
+  zrRootQuiet = false;
+  zrDirty();
+}
+
+var zrResumeQuiet = false;
+var zrResumePending = null;
+var zrResumeSending = false;
+
+/**
+ * Move the resume slider without saving.
+ *
+ * The switchButton change that follows is ignored, so a failed save can put the knob back.
+ *
+ * @param {boolean} on True for resume when the array starts.
+ * @returns void
+ */
+function zrResumeSet(on) {
+  zrResumeQuiet = true;
+  $('#zr-resume').switchButton('option', 'checked', !!on);
+  $('#zr-resume-wrap .switch-button-background').attr('aria-checked', on ? 'true' : 'false');
+  zrResumeQuiet = false;
+}
+
+/**
+ * Store the resume slider as soon as it moves.
+ *
+ * The post sends only auto_resume. A failure puts the knob back and shows the error.
+ *
+ * @returns void
+ */
+function zrSaveResume() {
+  if (zrResumeQuiet) return;
+  var on = $('#zr-resume').prop('checked');
+  $('#zr-resume-wrap .switch-button-background').attr('aria-checked', on ? 'true' : 'false');
+  zrResumePending = on;
+  zrResumeSend();
+}
+
+/**
+ * Send the latest resume value, one request at a time.
+ *
+ * A slide that happens while a save is in flight waits, then sends the newest position. An older reply cannot overwrite it.
+ *
+ * @returns void
+ */
+function zrResumeSend() {
+  if (zrResumeSending || zrResumePending === null) return;
+  var on = zrResumePending;
+  zrResumePending = null;
+  zrResumeSending = true;
+  $.ajax({
+    url: zrURL,
+    type: 'POST',
+    dataType: 'json',
+    data: {csrf_token: csrf_token, action: 'resume', auto_resume: on ? 'yes' : 'no'}
+  }).done(function(data) {
+    zrResumeSending = false;
+    if (zrResumePending !== null) {
+      zrResumeSend();
+      return;
+    }
+    if (!data || !data.ok) {
+      zrResumeSet(!on);
+      zrFail(data || {});
+    }
+  }).fail(function() {
+    zrResumeSending = false;
+    if (zrResumePending !== null) {
+      zrResumeSend();
+      return;
+    }
+    zrResumeSet(!on);
+    zrFail({});
+  });
+}
+
 $(function() {
+  $('#zr-resume').switchButton({show_labels: false, clear: false, width: 36, height: 18, button_width: 18});
+  var $resumeKnob = $('#zr-resume-wrap .switch-button-background');
+  $resumeKnob.attr({tabindex: '0', role: 'switch', 'aria-checked': $('#zr-resume').prop('checked') ? 'true' : 'false', 'aria-labelledby': 'zr-resume-caption'});
+  $resumeKnob.on('keydown', function(event) {
+    if (event.key !== ' ' && event.key !== 'Enter') return;
+    event.preventDefault();
+    $('#zr-resume').switchButton('option', 'checked', !$('#zr-resume').prop('checked'));
+  });
+  $('#zr-resume').on('change', zrSaveResume);
   $('#zr-form').on('submit', function(event) { event.preventDefault(); });
+  $('#zr-form').on('change input', zrDirty);
   $('#zr-root, #zr-custom-root').on('change', zrRootChanged);
   $('#zr-min').on('change', zrMinChanged);
   $('#zr-start').on('click', function() { zrStart(false); });
   $('#zr-reset').on('click', zrConfirmReset);
   $('#zr-stop').on('click', zrConfirmStop);
   $('#zr-save').on('click', zrSave);
+  $('#zr-cancel').on('click', zrCancel);
+  $('#zr-default').on('click', zrDefault);
   zrRootHold = zrCaptureRoot();
   zrRootChanged();
   zrMinChanged();
+  zrFormSaved = zrFormState();
+  zrDirty();
   zrFeedListen();
   zrFeedStart();
 });
