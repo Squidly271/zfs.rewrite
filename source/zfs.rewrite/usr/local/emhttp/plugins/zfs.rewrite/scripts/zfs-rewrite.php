@@ -227,7 +227,7 @@ function saveRewriteErrors(string $statePath, array $errors): void
 /**
  * Send an Unraid notification when the run finishes.
  *
- * A run with any failed file uses warning importance. A clean run uses normal importance. The notification links to Tools/ZfsRewrite. Nothing is sent when the notify helper is missing.
+ * A run with any failed file uses warning importance. A clean run uses normal importance. The notification links to Tools/ZfsRewrite. Nothing is sent when the notify helper is missing. The process exits immediately after this, and that exit publishes a fresh status.
  *
  * @param string $root Root that was rewritten.
  * @param int $completed Files that finished.
@@ -266,7 +266,7 @@ function notifyRewriteFinished(string $root, int $completed, int $failed, int $t
  * Exit when a stop file exists.
  *
  * This is called between files and during the scan, not during a zfs rewrite command, so the current command is left to finish.
- * The process exits 0. A next index of zero or more is included in the message. The default -1 omits it.
+ * The process exits 0. That exit publishes a fresh status once this process is gone. A next index of zero or more is included in the message. The default -1 omits it.
  *
  * @param string $stopPath Stop-request file. Absence means keep going.
  * @param string $logPath Passed to logLine(), which discards it.
@@ -1095,6 +1095,11 @@ try {
     ensureParentDir($filesSnapshotPath);
     register_shutdown_function(static function () use ($statePath, $filesSnapshotPath): void {
         persistProgress($statePath, $filesSnapshotPath);
+        $common = dirname(__DIR__) . '/include/common.php';
+        if (is_file($common)) {
+            require_once $common;
+            zr_publish_after_exit();
+        }
     });
 
     $lockHandle = fopen($lockPath, 'c+');

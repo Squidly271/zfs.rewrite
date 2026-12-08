@@ -13,19 +13,26 @@ declare(strict_types=1);
 /**
  * Change a run from the page, or from array shutdown.
  *
- * POST action is save, start, stop, abandon, or resume. save and start take the form fields.
+ * POST action is save, start, stop, abandon, resume, or defaults. save and start take the form fields.
+ * save writes the settings and publishes a fresh status, so the pool allocation follows the saved path.
+ * start refuses when the form differs from the saved settings, and does not write those settings.
  * resume stores only auto_resume, yes or no, and leaves the other settings alone.
  * start may include reset=yes. stop asks the rewrite to exit after the current file.
  * abandon deletes saved progress when nothing is running.
+ * defaults deletes saved progress and both settings files when nothing is running.
  *
- * The command line accepts only --array-stop, which writes an array stop.
+ * The command line accepts only --array-stop. That writes an array stop and does not return until the current file has finished.
  */
 require_once dirname(__DIR__) . '/include/common.php';
 
 if (PHP_SAPI === 'cli') {
     if (($argv[1] ?? '') === '--array-stop') {
-        echo json_encode(zr_request_stop('array')) . "\n";
-        exit(0);
+        $result = zr_request_stop('array');
+        if (($result['ok'] ?? false) && !empty($result['running'])) {
+            zr_wait_for_exit();
+        }
+        echo json_encode($result) . "\n";
+        exit(($result['ok'] ?? false) ? 0 : 1);
     }
     fwrite(STDERR, "usage: control.php --array-stop\n");
     exit(1);
@@ -43,6 +50,10 @@ if ($action === 'abandon') {
     echo json_encode(zr_clear_marker());
     exit;
 }
+if ($action === 'defaults') {
+    echo json_encode(zr_reset_settings());
+    exit;
+}
 if ($action === 'save' || $action === 'start') {
     if (zr_running()['running']) {
         echo json_encode(['ok' => false, 'error' => 'A rewrite is running. Settings cannot be changed until it stops.']);
@@ -54,8 +65,17 @@ if ($action === 'save' || $action === 'start') {
         echo json_encode(['ok' => false, 'error' => $cfg]);
         exit;
     }
+    if ($action === 'start' && zr_settings_unapplied($cfg)) {
+        echo json_encode([
+            'ok' => false,
+            'unsaved' => true,
+            'error' => 'Save or cancel the changes in the settings first.',
+        ]);
+        exit;
+    }
     zr_write_cfg($cfg);
     if ($action === 'save') {
+        zr_publish_status();
         echo json_encode(['ok' => true, 'warning' => zr_root_warning($cfg['root'])]);
         exit;
     }

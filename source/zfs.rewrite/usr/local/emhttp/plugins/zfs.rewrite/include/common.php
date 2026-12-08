@@ -418,6 +418,25 @@ function zr_normalize_cfg(array $in, bool $mustExist): array|string
 }
 
 /**
+ * Report whether a start would apply settings that have not been saved.
+ *
+ * Compares the normalized form with the saved file. The resume switch is ignored because moving it saves by itself. A difference means Start must wait.
+ *
+ * @param array<string, string> $posted Settings from zr_normalize_cfg().
+ * @return bool True when Start should refuse and the page should ask for Save or Cancel.
+ */
+function zr_settings_unapplied(array $posted): bool
+{
+    $saved = zr_read_cfg();
+    foreach (['root', 'min_size', 'sleep_ms', 'physical', 'order', 'order_scope'] as $key) {
+        if ((string)($posted[$key] ?? '') !== (string)($saved[$key] ?? '')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Read a JSON object from a file.
  *
  * Files larger than 1 MiB are refused so a file-list snapshot is never loaded by mistake. A missing file, empty file, or non-object returns an empty array.
@@ -575,6 +594,56 @@ function zr_publish_start(): array
     $cmd = 'setsid nohup ' . escapeshellarg($php) . ' ' . escapeshellarg(ZR_PUBLISH_SCRIPT) . ' >/dev/null 2>&1 </dev/null &';
     shell_exec($cmd);
     return ['ok' => true, 'running' => false];
+}
+
+/**
+ * Replace the last status message on the channel.
+ *
+ * The publisher keeps one message and writes a new one every 30 seconds. A reloaded page receives that message at once, so a cleared run stays on screen until the next pass. This sends the status as it is now. The no-listener abort is left off so this request cannot exit the web process.
+ *
+ * @return void
+ */
+function zr_publish_status(): void
+{
+    if (!function_exists('publish')) {
+        if (($_SERVER['DOCUMENT_ROOT'] ?? '') === '') {
+            $_SERVER['DOCUMENT_ROOT'] = '/usr/local/emhttp';
+        }
+        $publish = '/usr/local/emhttp/plugins/dynamix/include/publish.php';
+        if (!is_file($publish)) {
+            return;
+        }
+        require_once $publish;
+    }
+    $payload = json_encode(zr_status(''), JSON_UNESCAPED_SLASHES);
+    if ($payload === false) {
+        return;
+    }
+    publish(ZR_PUBLISH_CHANNEL, $payload, 1, false);
+}
+
+/**
+ * Publish status after this process has exited.
+ *
+ * A status read while this process is still alive still says running or stopping. The helper waits until this pid is gone, then publishes the finished or stopped status. setsid keeps the helper alive after this process exits.
+ *
+ * @return void
+ */
+function zr_publish_after_exit(): void
+{
+    $pid = getmypid();
+    if ($pid <= 1) {
+        return;
+    }
+    $php = is_executable('/usr/bin/php') ? '/usr/bin/php' : 'php';
+    $code = '$_SERVER["DOCUMENT_ROOT"]="/usr/local/emhttp";'
+        . 'require ' . var_export(__FILE__, true) . ';'
+        . '$pid=' . $pid . ';'
+        . '$deadline=microtime(true)+15;'
+        . 'while (microtime(true)<$deadline && @is_dir("/proc/".$pid)) { usleep(50000); }'
+        . 'zr_publish_status();';
+    $cmd = 'setsid nohup ' . escapeshellarg($php) . ' -r ' . escapeshellarg($code) . ' >/dev/null 2>&1 </dev/null &';
+    shell_exec($cmd);
 }
 
 /**
@@ -816,6 +885,25 @@ function zr_request_stop(string $reason): array
         ? 'Stop requested. The current file will finish, then the run will exit.'
         : 'Array is stopping. The current file will finish, then the run will exit.');
     return ['ok' => true, 'running' => true, 'phase' => 'stopping'];
+}
+
+/**
+ * Wait until the rewrite process has exited.
+ *
+ * Array shutdown calls this after the stop request. The rewrite leaves the current file running, then exits. This call returns when that process is gone. When nothing is running, it returns immediately.
+ *
+ * @return void
+ */
+function zr_wait_for_exit(): void
+{
+    $logged = false;
+    while (zr_running()['running']) {
+        if (!$logged) {
+            zr_syslog('Waiting for the current file to finish.');
+            $logged = true;
+        }
+        usleep(250000);
+    }
 }
 
 /**
@@ -1508,6 +1596,27 @@ function zr_format_pool_facts(?int $allocated, ?int $free, ?int $frag): string
 }
 
 /**
+ * Read free, allocated, size, fragmentation, and health from one zpool JSON object.
+ *
+ * Free space must be present. The other fields are null when the JSON does not have them. Health is only the word stored on this object. The caller asks zpool again when that word is missing.
+ *
+ * @param array<string, mixed> $entry One pool object from zpool list -pj.
+ * @return array{free: int, allocated: int|null, size: int|null, frag: int|null, health: string|null}|null Null when free space is missing.
+ */
+function zr_pool_entry(array $entry): ?array
+{
+    $free = zr_json_bytes($entry['properties']['free']['value'] ?? ($entry['free']['value'] ?? ($entry['free'] ?? null)));
+    if ($free === null) {
+        return null;
+    }
+    $allocated = zr_json_bytes($entry['properties']['allocated']['value'] ?? ($entry['allocated']['value'] ?? ($entry['allocated'] ?? ($entry['properties']['alloc']['value'] ?? ($entry['alloc']['value'] ?? ($entry['alloc'] ?? null))))));
+    $size = zr_json_bytes($entry['properties']['size']['value'] ?? ($entry['size']['value'] ?? ($entry['size'] ?? null)));
+    $frag = zr_json_percent($entry['properties']['fragmentation']['value'] ?? ($entry['fragmentation']['value'] ?? ($entry['fragmentation'] ?? null)));
+    $health = zr_pool_health_text($entry['properties']['health']['value'] ?? ($entry['health']['value'] ?? ($entry['health'] ?? ($entry['state'] ?? null))));
+    return ['free' => $free, 'allocated' => $allocated, 'size' => $size, 'frag' => $frag, 'health' => $health];
+}
+
+/**
  * Read the current pool numbers from zpool.
  *
  * The command is zpool list -pj. Health falls back to zpool list -H -o health when the JSON has no known health word. A pool name outside the allowed set is not passed to the command.
@@ -1537,18 +1646,55 @@ function zr_pool_snapshot(string $pool): ?array
     if (!is_array($entry)) {
         return null;
     }
-    $free = zr_json_bytes($entry['properties']['free']['value'] ?? ($entry['free']['value'] ?? ($entry['free'] ?? null)));
-    if ($free === null) {
+    $parsed = zr_pool_entry($entry);
+    if ($parsed === null) {
         return null;
     }
-    $allocated = zr_json_bytes($entry['properties']['allocated']['value'] ?? ($entry['allocated']['value'] ?? ($entry['allocated'] ?? ($entry['properties']['alloc']['value'] ?? ($entry['alloc']['value'] ?? ($entry['alloc'] ?? null))))));
-    $size = zr_json_bytes($entry['properties']['size']['value'] ?? ($entry['size']['value'] ?? ($entry['size'] ?? null)));
-    $frag = zr_json_percent($entry['properties']['fragmentation']['value'] ?? ($entry['fragmentation']['value'] ?? ($entry['fragmentation'] ?? null)));
-    $health = zr_pool_health_text($entry['properties']['health']['value'] ?? ($entry['health']['value'] ?? ($entry['health'] ?? ($entry['state'] ?? null))));
-    if ($health === null) {
-        $health = zr_pool_health_cli($pool);
+    if ($parsed['health'] === null) {
+        $parsed['health'] = zr_pool_health_cli($pool);
     }
-    return ['free' => $free, 'allocated' => $allocated, 'size' => $size, 'frag' => $frag, 'health' => $health];
+    return $parsed;
+}
+
+/**
+ * List every pool from one zpool list.
+ *
+ * The command is zpool list -pj with no pool name. Names are sorted. Allocated and free are formatted sizes. Frag is a percent. This list is a snapshot for the pool panel and is not cached.
+ *
+ * @return list<array{name: string, allocated: string, free: string, frag: string}> One row per pool that has free space.
+ */
+function zr_pool_rows(): array
+{
+    $out = [];
+    $rc = 0;
+    exec('zpool list -pj 2>/dev/null', $out, $rc);
+    if ($rc !== 0 || $out === []) {
+        return [];
+    }
+    $json = json_decode(implode("\n", $out), true, 512, JSON_BIGINT_AS_STRING);
+    if (!is_array($json) || !isset($json['pools']) || !is_array($json['pools'])) {
+        return [];
+    }
+    $rows = [];
+    foreach ($json['pools'] as $name => $entry) {
+        if (!is_string($name) || !preg_match('/^[A-Za-z0-9_.:-]+$/', $name) || !is_array($entry)) {
+            continue;
+        }
+        $parsed = zr_pool_entry($entry);
+        if ($parsed === null) {
+            continue;
+        }
+        $rows[] = [
+            'name' => $name,
+            'allocated' => $parsed['allocated'] === null ? '' : zr_format_space($parsed['allocated'], 3),
+            'free' => zr_format_space($parsed['free'], 3),
+            'frag' => $parsed['frag'] === null ? '' : ((string)$parsed['frag'] . '%'),
+        ];
+    }
+    usort($rows, static function (array $a, array $b): int {
+        return strcmp($a['name'], $b['name']);
+    });
+    return $rows;
 }
 
 /**
@@ -1629,14 +1775,16 @@ function zr_current_pool_snapshot(string $pool): ?array
  * Pool rows show the free space saved at the start of the run, the current free space, and the difference.
  * Work rows show files and bytes done and remaining. Bytes done shows the size, then the percent in brackets, then the rate in parentheses while the run is moving.
  * A scan fills files remaining, bytes remaining, and the path currently being visited. The other rows stay empty.
+ * When the state names no pool, $fallbackPool supplies the current allocation only. Starting allocation and the difference stay empty.
  *
  * @param array<string, mixed> $state Rewrite state, including free_baseline.
  * @param array<string, int|float>|null $progress Counts and byte totals for the current position. Null when there is no list yet.
  * @param bool $scanning True while the tree walk has not finished. Defaults to false.
  * @param float $percent Percent done, from bytes when the file list has sizes, otherwise from the file index. Defaults to 0.
+ * @param string $fallbackPool Pool for the saved path when no run has named a pool. Defaults to empty.
  * @return list<array{group: string, label: string, value: string, wide?: bool, extra?: string}> Rows in display order.
  */
-function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0): array
+function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0, string $fallbackPool = ''): array
 {
     if ($scanning) {
         $filesRemain = is_array($progress) ? number_format((int)($progress['files_remain'] ?? 0)) : '0';
@@ -1664,6 +1812,9 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
         ];
     }
     $pool = zr_pool_name($state);
+    if ($pool === '') {
+        $pool = $fallbackPool;
+    }
     $start = null;
     $startFrag = null;
     $startAlloc = null;
@@ -1775,9 +1926,9 @@ function zr_stats_as_lines(array $stats): array
 }
 
 /**
- * Delete saved progress when the user changes path.
+ * Delete saved progress when the user confirms a change that wipes the run.
  *
- * Refuses while a rewrite is running. On success the progress pair and the stop file are removed, and a syslog line is written.
+ * Refuses while a rewrite is running. On success the progress files and the stop file are removed, a fresh status is published, and a syslog line is written.
  *
  * @return array{ok: bool, error?: string} ok is false when a rewrite is running.
  */
@@ -1788,7 +1939,29 @@ function zr_clear_marker(): array
     }
     zr_clear_saved_progress();
     @unlink(ZR_STOP);
-    zr_syslog('Saved progress cleared because the path changed');
+    zr_publish_status();
+    zr_syslog('Saved progress cleared');
+    return ['ok' => true];
+}
+
+/**
+ * Clear a paused or stopped run and delete the saved settings.
+ *
+ * Refuses while a rewrite is running. Progress files, the stop file, and both settings files are removed. A fresh status is published so the page does not keep the previous message. The next page load uses the built-in defaults.
+ *
+ * @return array{ok: bool, error?: string} ok is false when a rewrite is running.
+ */
+function zr_reset_settings(): array
+{
+    if (zr_running()['running']) {
+        return ['ok' => false, 'error' => 'A rewrite is running.'];
+    }
+    zr_clear_saved_progress();
+    @unlink(ZR_STOP);
+    @unlink(ZR_CFG);
+    @unlink(ZR_BOOT_CFG);
+    zr_publish_status();
+    zr_syslog('Settings reset to defaults');
     return ['ok' => true];
 }
 
@@ -1921,14 +2094,18 @@ function zr_byte_prefix(string $snapshotPath): ?array
  * phase is one of offline, scanning, stopping, running, finished, stopped, paused, or idle.
  * stopped means the user asked to stop and the run is unfinished. paused is an unfinished run with no user stop, which resume may continue.
  * An empty $requestedRoot uses the saved root when choosing pool health. cfg_root is always the saved root, even when the request names another path.
+ * When no run has started, Current Pool Allocation uses the saved path's pool. A path chosen on the form does not change that number until it is saved.
  * degraded is true only when that pool's health is exactly DEGRADED. Bytes done shows the size, then the percent in brackets, then the rate. The rate clock stops at the state's updated_at.
  * errors is every recorded failure, one path and exit code each. An older state that only kept last_error contributes that one row.
  *
  * @param string $requestedRoot Root chosen on this tab. Empty uses the saved setting for pool health.
- * @return array<string, mixed> Status fields consumed by zrApply(). Includes phase, running, progress counts, clocks, stats, errors, pool, cfg_root, run_pool, and degraded.
+ * published_at is the time the progress files were read. The page ignores an older message that arrives later.
+ *
+ * @return array<string, mixed> Status fields consumed by zrApply(). Includes phase, running, progress counts, clocks, stats, errors, pool, cfg_root, run_pool, degraded, and published_at.
  */
 function zr_status(string $requestedRoot = ''): array
 {
+    $publishedAt = microtime(true);
     $running = zr_running();
     $statePath = zr_status_state_path($running['running']);
     $run = $running['running'] ? zr_read_json(ZR_RUN) : [];
@@ -2032,10 +2209,13 @@ function zr_status(string $requestedRoot = ''): array
         $activeState['current_file'] = '';
     }
 
-    $spaceStats = zr_status_stats($activeState, $progress, $phase === 'scanning', $percent);
-    $spaceLines = zr_stats_as_lines($spaceStats);
-    $poolRoot = zr_root_syntax($requestedRoot) ?? (string)(zr_read_cfg()['root'] ?? '');
+    $cfgRoot = (string)(zr_read_cfg()['root'] ?? '');
+    $poolRoot = zr_root_syntax($requestedRoot) ?? $cfgRoot;
     $poolName = $poolRoot !== '' ? zr_pool_for_path($poolRoot) : '';
+    $savedPool = $cfgRoot !== '' ? zr_pool_for_path($cfgRoot) : '';
+    $fallbackPool = zr_pool_name($activeState) === '' ? $savedPool : '';
+    $spaceStats = zr_status_stats($activeState, $progress, $phase === 'scanning', $percent, $fallbackPool);
+    $spaceLines = zr_stats_as_lines($spaceStats);
     $runRoot = (string)($activeState['root'] ?? ($run['root'] ?? ''));
     $runPool = $runRoot !== '' ? zr_pool_for_path($runRoot) : '';
     $poolHealth = null;
@@ -2091,9 +2271,10 @@ function zr_status(string $requestedRoot = ''): array
         'live' => $live,
         'zfs' => zr_zfs_bin() !== null,
         'pool' => $poolName,
-        'cfg_root' => (string)(zr_read_cfg()['root'] ?? ''),
+        'cfg_root' => $cfgRoot,
         'run_pool' => $runPool,
         'pool_health' => $poolHealth,
         'degraded' => $poolHealth === 'DEGRADED',
+        'published_at' => $publishedAt,
     ];
 }
