@@ -901,6 +901,7 @@ function zrShowErrors() {
   }
   zrFillErrors();
   zrErrorReturn = document.activeElement;
+  $('html, body').addClass('zr-modal-open');
   $dialog.removeClass('zr-off');
   zrErrorBar();
   $count.attr('aria-expanded', 'true');
@@ -918,6 +919,7 @@ function zrHideErrors() {
   var $dialog = $('#zr-error-dialog');
   if ($dialog.hasClass('zr-off')) return;
   $dialog.addClass('zr-off');
+  $('html, body').removeClass('zr-modal-open');
   zrErrorCountNode().attr('aria-expanded', 'false');
   if (zrErrorReturn && typeof zrErrorReturn.focus === 'function') zrErrorReturn.focus();
   zrErrorReturn = null;
@@ -1051,7 +1053,10 @@ function zrFillPools(pools) {
  * @returns void
  */
 function zrHidePools() {
-  $('#zr-pool-dialog').addClass('zr-off');
+  var $dialog = $('#zr-pool-dialog');
+  if ($dialog.hasClass('zr-off')) return;
+  $dialog.addClass('zr-off');
+  $('html, body').removeClass('zr-modal-open');
   if (zrPoolReturn) zrPoolReturn.focus();
 }
 
@@ -1070,6 +1075,7 @@ function zrShowPools() {
   }
   zrPoolReturn = document.activeElement;
   $('#zr-pool-table tbody').empty().append($('<tr>').append($('<td>', {'class': 'zr-pool-empty', colspan: 4, text: "<?=_('Reading pools.')?>"})));
+  $('html, body').addClass('zr-modal-open');
   $dialog.removeClass('zr-off');
   $('#zr-pool-close').trigger('focus');
   $.getJSON(zrPoolsURL).done(function(data) {
