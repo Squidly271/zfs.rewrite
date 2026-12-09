@@ -11,48 +11,7 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="7.0.0">
 <CHANGES>
-###2026.12.08c
-- Info tips explain Resume when the array starts, Difference, and the Bytes done rate.
-- Bytes done and Bytes remaining sit before the file counts.
-- Remaining time sits with Started, Elapsed, and Estimated finish.
-- Status updates as soon as the first file starts after the scan.
-- Requires Unraid 7.0.0 or newer.
-
-###2026.12.08b
-- Add a short README that explains when to use ZFS Rewrite.
-
-###2026.12.08a
-- Pool Information opens a table of every pool with allocated space, free space, and fragmentation.
-- While the array is stopped, the page shows a notice instead of the controls.
-- Array stop waits until the current file finishes before continuing.
-- Resume when the array starts sits above the status block. The action buttons wrap under the status line.
-- Saving settings while a run is paused or stopped asks before wiping progress. Default clears a paused or stopped run.
-- Start, Resume, and Start over ask you to save or cancel unsaved settings first.
-- The saved path stays listed. Current pool allocation follows the saved path, including when no run has started yet.
-- Status updates publish right away after clear, save, and rewrite exit. Community Applications can check for plugin updates on this page.
-- Installing or updating restarts a running status publisher. If a rewrite is in progress, the install prints a note to stop and resume that run.
-
 ###2026.12.08
-- The error count turns red when it is above zero. Clicking it opens a scrolling list of failed files.
-- Exit 1 is shown as General I/O error. Exit 2 is shown as Invalid Option (File Not found).
-- Each failure is saved. The list is copied to the flash when the run exits, including an array stop.
-- Settings sits between the status and the options.
-- The root path starts on Please select. No path is chosen until you pick one.
-
-###2026.12.07
-- Show every rewrite error, and put the error count beside the current file.
-- Sort largest to smallest or oldest to newest, for the whole tree or each top-level folder.
-- A custom path browses folders on ZFS volumes.
-- Resume when the array starts is a switch in the status row. Moving it saves that setting.
-- Save stays grey until a setting changes.
-
-###2026.12.06b
-- One background script publishes the page status. Each open tab listens.
-
-###2026.12.06a
-- Keep the saved pool numbers for 30 seconds so another open tab can reuse them.
-
-###2026.12.06
 - initial release
 </CHANGES>
 
