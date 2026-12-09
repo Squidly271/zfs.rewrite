@@ -20,7 +20,6 @@ const ZR_BOOT_CFG = ZR_BOOT_DIR . '/zfsrewrite.cfg';
 const ZR_PLUGIN_ROOT = '/usr/local/emhttp/plugins/zfs.rewrite';
 const ZR_START = ZR_PLUGIN_ROOT . '/scripts/start.sh';
 
-const ZR_CFG = ZR_DATA . '/zfsrewrite.cfg';
 const ZR_STATE = ZR_BOOT_DIR . '/zfs-rewrite-state.json';
 const ZR_LOCK = ZR_LIVE . '/zfs-rewrite.lock';
 const ZR_PID = ZR_LIVE . '/zfsrewrite.pid';
@@ -86,7 +85,7 @@ function zr_parse_cfg(string $path): array
 /**
  * Read the saved settings.
  *
- * Start from zr_defaults(). Apply the flash file, then let the appdata file override the same keys.
+ * Start from zr_defaults() and apply the flash settings file.
  * Only string values for known keys are copied.
  *
  * @return array<string, string> The merged settings.
@@ -95,12 +94,9 @@ function zr_read_cfg(): array
 {
     $cfg = zr_defaults();
     $boot = zr_parse_cfg(ZR_BOOT_CFG);
-    $app = zr_parse_cfg(ZR_CFG);
-    foreach ([$boot, $app] as $layer) {
-        foreach ($cfg as $key => $unused) {
-            if (isset($layer[$key]) && is_string($layer[$key])) {
-                $cfg[$key] = $layer[$key];
-            }
+    foreach ($cfg as $key => $unused) {
+        if (isset($boot[$key]) && is_string($boot[$key])) {
+            $cfg[$key] = $boot[$key];
         }
     }
     return $cfg;
@@ -138,7 +134,7 @@ function zr_ini_quote(string $value): string
 /**
  * Write the settings.
  *
- * The flash file is always written. The appdata file is written only when the array is Started.
+ * Write the settings to the flash settings file.
  * Unknown keys are dropped. Each known key is quoted with zr_ini_quote().
  *
  * @param array<string, string> $cfg Settings to store.
@@ -152,9 +148,6 @@ function zr_write_cfg(array $cfg): void
     }
     if (zr_ensure_dir(dirname(ZR_BOOT_CFG))) {
         file_put_contents(ZR_BOOT_CFG, $body, LOCK_EX);
-    }
-    if (zr_array_started() && zr_ensure_dir(ZR_DATA)) {
-        file_put_contents(ZR_CFG, $body, LOCK_EX);
     }
 }
 
@@ -2001,7 +1994,6 @@ function zr_reset_settings(): array
     }
     zr_clear_saved_progress();
     @unlink(ZR_STOP);
-    @unlink(ZR_CFG);
     @unlink(ZR_BOOT_CFG);
     zr_publish_status();
     zr_syslog('Settings reset to defaults');
