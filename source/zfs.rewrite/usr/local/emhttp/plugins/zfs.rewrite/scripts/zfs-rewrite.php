@@ -979,6 +979,9 @@ function buildGlobalFileList(
         if (($visits % 100) === 0) {
             exitIfStopRequested($stopRequestPath, $logPath, 'Exiting during scan, before rewrite');
         }
+        if ($f->isLink()) {
+            continue;
+        }
         if ($f->isDir()) {
             echo "scan: " . $f->getPathname() . PHP_EOL;
             continue;
@@ -1287,6 +1290,15 @@ try {
         publishStatusNow($i === $runStartIndex);
 
         logLine($logPath, "[{$n}/{$total}] file={$path} size=" . formatBytes($size));
+
+        if (is_link($path)) {
+            logLine($logPath, "  -> SKIPPED (symlink)");
+            $state['next_index'] = $i + 1;
+            $state['last_path'] = $path;
+            $state['updated_at'] = nowIso();
+            saveJsonFile($statePath, $state);
+            continue;
+        }
 
         $cmd = buildFileRewriteCommand($path, $physical);
         logLine($logPath, "  cmd={$cmd}");
