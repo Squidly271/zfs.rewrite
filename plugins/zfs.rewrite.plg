@@ -3,7 +3,7 @@
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
 <!ENTITY version   "2026.12.08c">
-<!ENTITY md5       "54312a30c8a12f3dc8b010834a85f724">
+<!ENTITY md5       "3e346f5c3772540f2384de10b1e11e9b">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">

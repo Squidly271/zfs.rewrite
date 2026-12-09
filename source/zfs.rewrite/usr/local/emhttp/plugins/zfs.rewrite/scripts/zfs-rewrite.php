@@ -959,6 +959,7 @@ function buildGlobalFileList(
     $fallbackMinSize = 1024 ** 2;
 
     $files = [];
+    $seenInodes = [];
     $scanned = 0;
     $visits = 0;
     $eligible = 0;
@@ -990,9 +991,21 @@ function buildGlobalFileList(
             continue;
         }
 
-        $scanned++;
-        $size = $f->getSize();
         $path = $f->getPathname();
+        $stat = @lstat($path);
+        if ($stat === false) {
+            continue;
+        }
+        if (($stat['nlink'] ?? 1) > 1) {
+            $inodeKey = $stat['dev'] . ':' . $stat['ino'];
+            if (isset($seenInodes[$inodeKey])) {
+                continue;
+            }
+            $seenInodes[$inodeKey] = true;
+        }
+
+        $scanned++;
+        $size = (int)$stat['size'];
 
         if ($autoMode) {
             $ds = classifyPathDataset($path, $datasets);
