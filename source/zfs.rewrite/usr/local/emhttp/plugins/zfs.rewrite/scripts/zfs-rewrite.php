@@ -263,6 +263,23 @@ function notifyRewriteFinished(string $root, int $completed, int $failed, int $t
 }
 
 /**
+ * Publish the current status for open pages.
+ *
+ * Loads common.php when needed and replaces the last nchan status message. Used after the scan ends and the first file is ready, so the page does not wait for the next 30 second pass.
+ *
+ * @return void
+ */
+function publishStatusNow(): void
+{
+    $common = dirname(__DIR__) . '/include/common.php';
+    if (!is_file($common)) {
+        return;
+    }
+    require_once $common;
+    zr_publish_status();
+}
+
+/**
  * Exit when a stop file exists.
  *
  * This is called between files and during the scan, not during a zfs rewrite command, so the current command is left to finish.
@@ -1265,6 +1282,9 @@ try {
         $state['eta_seconds'] = etaSeconds($runStartedAt, $bytePrefix, $runStartIndex, $i);
         $state['updated_at'] = nowIso();
         saveJsonFile($statePath, $state);
+        if ($i === $runStartIndex) {
+            publishStatusNow();
+        }
 
         logLine($logPath, "[{$n}/{$total}] file={$path} size=" . formatBytes($size));
 

@@ -1773,19 +1773,22 @@ function zr_current_pool_snapshot(string $pool): ?array
  * Build the pool and work rows shown on the page.
  *
  * Pool rows show the free space saved at the start of the run, the current free space, and the difference.
- * Work rows show files and bytes done and remaining. Bytes done shows the size, then the percent in brackets, then the rate in parentheses while the run is moving.
- * A scan fills files remaining, bytes remaining, and the path currently being visited. The other rows stay empty.
+ * Work rows show bytes done and remaining, then files done and remaining. Bytes done shows the size, then the percent in brackets, then the rate in parentheses while the run is moving.
+ * A scan fills bytes remaining, files remaining, and the path currently being visited. The other rows stay empty.
  * When the state names no pool, $fallbackPool supplies the current allocation only. Starting allocation and the difference stay empty.
+ * Difference and Bytes done can include a help tip for the page info icon.
  *
  * @param array<string, mixed> $state Rewrite state, including free_baseline.
  * @param array<string, int|float>|null $progress Counts and byte totals for the current position. Null when there is no list yet.
  * @param bool $scanning True while the tree walk has not finished. Defaults to false.
  * @param float $percent Percent done, from bytes when the file list has sizes, otherwise from the file index. Defaults to 0.
  * @param string $fallbackPool Pool for the saved path when no run has named a pool. Defaults to empty.
- * @return list<array{group: string, label: string, value: string, wide?: bool, extra?: string}> Rows in display order.
+ * @return list<array{group: string, label: string, value: string, wide?: bool, extra?: string, help?: string}> Rows in display order.
  */
 function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0, string $fallbackPool = ''): array
 {
+    $diffHelp = 'Change in free space since the run started.';
+    $bytesHelp = 'The rate averages all bytes rewritten over the time so far.';
     if ($scanning) {
         $filesRemain = is_array($progress) ? number_format((int)($progress['files_remain'] ?? 0)) : '0';
         $bytesRemain = is_array($progress) ? zr_format_space((int)($progress['bytes_remain'] ?? 0), 3) : '0.000K';
@@ -1797,11 +1800,11 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
         return [
             ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => ''],
             ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => ''],
-            ['group' => 'pool', 'label' => 'Difference', 'value' => ''],
+            ['group' => 'pool', 'label' => 'Difference', 'value' => '', 'help' => $diffHelp],
+            ['group' => 'work', 'label' => 'Bytes done', 'value' => '', 'help' => $bytesHelp],
+            ['group' => 'work', 'label' => 'Bytes remaining', 'value' => $bytesRemain],
             ['group' => 'work', 'label' => 'Files done', 'value' => ''],
             ['group' => 'work', 'label' => 'Files remaining', 'value' => $filesRemain],
-            ['group' => 'work', 'label' => 'Bytes done', 'value' => ''],
-            ['group' => 'work', 'label' => 'Bytes remaining', 'value' => $bytesRemain],
             [
                 'group' => 'file',
                 'label' => 'Current file',
@@ -1883,11 +1886,11 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
     return [
         ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => $startValue],
         ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => $currentValue],
-        ['group' => 'pool', 'label' => 'Difference', 'value' => $diffValue],
+        ['group' => 'pool', 'label' => 'Difference', 'value' => $diffValue, 'help' => $diffHelp],
+        ['group' => 'work', 'label' => 'Bytes done', 'value' => $bytesDone, 'help' => $bytesHelp],
+        ['group' => 'work', 'label' => 'Bytes remaining', 'value' => $bytesRemain],
         ['group' => 'work', 'label' => 'Files done', 'value' => $filesDone],
         ['group' => 'work', 'label' => 'Files remaining', 'value' => $filesRemain],
-        ['group' => 'work', 'label' => 'Bytes done', 'value' => $bytesDone],
-        ['group' => 'work', 'label' => 'Bytes remaining', 'value' => $bytesRemain],
         [
             'group' => 'file',
             'label' => 'Current file',

@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
-<!ENTITY version   "2026.12.08b">
-<!ENTITY md5       "fac2100158667b570d508e3a668871b2">
+<!ENTITY version   "2026.12.08c">
+<!ENTITY md5       "973835d16b24bacad1e114fdfa30ef00">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -11,6 +11,12 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="6.12.0">
 <CHANGES>
+###2026.12.08c
+- Info tips explain Resume when the array starts, Difference, and the Bytes done rate.
+- Bytes done and Bytes remaining sit before the file counts.
+- Remaining time sits with Started, Elapsed, and Estimated finish.
+- Status updates as soon as the first file starts after the scan.
+
 ###2026.12.08b
 - Add a short README that explains when to use ZFS Rewrite.
 
