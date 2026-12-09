@@ -1785,7 +1785,7 @@ function zr_current_pool_snapshot(string $pool, bool $refresh = true): ?array
  * Work rows show bytes done and remaining, then files done and remaining. Bytes done shows the size, then the percent in brackets, then the rate in parentheses while the run is moving.
  * A scan fills bytes remaining, files remaining, and the path currently being visited. The other rows stay empty.
  * When the state names no pool, $fallbackPool supplies the current allocation only. Starting allocation and the difference stay empty.
- * Difference and Bytes done can include a help tip for the page info icon.
+ * Starting Pool Allocation, Current Pool Allocation, Difference, and Bytes done can include a help tip for the page info icon.
  *
  * @param array<string, mixed> $state Rewrite state, including free_baseline.
  * @param array<string, int|float>|null $progress Counts and byte totals for the current position. Null when there is no list yet.
@@ -1797,6 +1797,8 @@ function zr_current_pool_snapshot(string $pool, bool $refresh = true): ?array
  */
 function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0, string $fallbackPool = '', bool $refreshPool = true): array
 {
+    $startHelp = 'Pool information at the start of the rewrite process.';
+    $currentHelp = 'Updated every 30 seconds.';
     $diffHelp = 'Change in free space since the run started.';
     $bytesHelp = 'The rate averages all bytes rewritten over the time so far.';
     if ($scanning) {
@@ -1808,8 +1810,8 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
             $fileSize = zr_format_space((int)$progress['size'], 3);
         }
         return [
-            ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => ''],
-            ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => ''],
+            ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => '', 'help' => $startHelp],
+            ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => '', 'help' => $currentHelp],
             ['group' => 'pool', 'label' => 'Difference', 'value' => '', 'help' => $diffHelp],
             ['group' => 'work', 'label' => 'Bytes done', 'value' => '', 'help' => $bytesHelp],
             ['group' => 'work', 'label' => 'Bytes remaining', 'value' => $bytesRemain],
@@ -1894,8 +1896,8 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
         $fileSize = zr_format_space((int)$state['current_size'], 3);
     }
     return [
-        ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => $startValue],
-        ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => $currentValue],
+        ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => $startValue, 'help' => $startHelp],
+        ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => $currentValue, 'help' => $currentHelp],
         ['group' => 'pool', 'label' => 'Difference', 'value' => $diffValue, 'help' => $diffHelp],
         ['group' => 'work', 'label' => 'Bytes done', 'value' => $bytesDone, 'help' => $bytesHelp],
         ['group' => 'work', 'label' => 'Bytes remaining', 'value' => $bytesRemain],
