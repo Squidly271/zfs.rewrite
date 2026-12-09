@@ -1074,7 +1074,7 @@ function zrSetPath(path) {
  *
  * A message older than the one already painted is ignored. Updates the phase line, bar, clocks, stat rows, last error, degraded banner, and which buttons and fields are enabled.
  * The Pool Information link prefers run_pool, then pool.
- * Start is disabled while a run is going, the array is offline, or the pool is degraded. Stop is enabled only while a run is going and has not already been asked to stop.
+ * Start is disabled while a run is going, the run is finished, the array is offline, or the pool is degraded. Use Start over after a finished run. Stop is enabled only while a run is going and has not already been asked to stop.
  *
  * @param {Object} data Status object from zr_status() or from the publisher channel.
  * @returns void
@@ -1150,7 +1150,7 @@ function zrApply(data) {
   var unfinished = !!(data.live && data.live.unfinished);
   zrUnfinished = unfinished;
   var degraded = !!data.degraded;
-  $('#zr-start').prop('disabled', running || offline || degraded);
+  $('#zr-start').prop('disabled', running || offline || degraded || phase === 'finished');
   $('#zr-reset').prop('disabled', running || offline || degraded || !(data.total > 0));
   $('#zr-stop').prop('disabled', !running || phase === 'stopping');
   $('#zr-start').val(unfinished ? "<?=_('Resume')?>" : "<?=_('Start')?>");
