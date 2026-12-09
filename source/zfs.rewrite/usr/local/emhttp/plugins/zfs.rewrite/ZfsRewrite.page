@@ -83,6 +83,7 @@ $zfsMissing = zr_zfs_bin() === null;
   </div>
   <div class="zr-stats">
     <div class="zr-stat zr-stat-wide"><span class="zr-stat-label">Current file</span><div class="zr-stat-file"><span class="zr-stat-value"></span></div></div>
+    <div class="zr-stat"><span class="zr-stat-label">Record Size</span><span class="zr-stat-value"></span></div>
   </div>
 </div>
 <div id="zr-error-count"><div class="zr-stat"><span class="zr-stat-label">_(Errors)_</span><span class="zr-stat-value">0</span></div></div>

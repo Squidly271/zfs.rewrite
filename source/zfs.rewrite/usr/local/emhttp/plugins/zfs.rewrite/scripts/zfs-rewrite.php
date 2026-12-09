@@ -770,6 +770,21 @@ function detectRaidzGeometry(string $pool): ?array
 }
 
 /**
+ * Return a dataset's recordsize in bytes, caching one lookup per dataset.
+ *
+ * @param string $dataset Dataset name.
+ * @param array<string, int|null> $cache Dataset-to-recordsize map updated in place.
+ * @return int|null Recordsize in bytes, or null when zfs get fails.
+ */
+function datasetRecordsizeBytes(string $dataset, array &$cache): ?int
+{
+    if (!array_key_exists($dataset, $cache)) {
+        $cache[$dataset] = getDatasetRecordsizeBytes($dataset);
+    }
+    return $cache[$dataset];
+}
+
+/**
  * Choose the automatic minimum file size for one dataset.
  *
  * On raidz the size is recordsize times data columns times 1.5. Otherwise it is recordsize times 1.5.
@@ -777,13 +792,14 @@ function detectRaidzGeometry(string $pool): ?array
  *
  * @param string $dataset Dataset name.
  * @param string $logPath Passed to logLine(), which discards it.
+ * @param array<string, int|null> $recordsizeCache Dataset-to-recordsize map updated in place.
  * @return int Minimum size in bytes.
  */
-function computeAutoMinSizeForDataset(string $dataset, string $logPath): int
+function computeAutoMinSizeForDataset(string $dataset, string $logPath, array &$recordsizeCache): int
 {
     $pool = explode('/', $dataset, 2)[0];
 
-    $recordsize = getDatasetRecordsizeBytes($dataset) ?? (1024 ** 2);
+    $recordsize = datasetRecordsizeBytes($dataset, $recordsizeCache) ?? (1024 ** 2);
     $raidz = detectRaidzGeometry($pool);
 
     if ($raidz !== null) {
@@ -938,6 +954,7 @@ function sortRewriteScope(array $files, string $order, string $scope, string $ro
  * @param int $manualMinSize Byte threshold used when $autoMode is false.
  * @param string $logPath Passed to logLine(), which discards it.
  * @param array<string, int> $datasetMinSizeOut Filled with each dataset's computed threshold. Updated in place.
+ * @param array<string, int|null> $datasetRecordsizeOut Filled with each dataset's recordsize in bytes. Updated in place.
  * @param string $stopRequestPath Stop file checked during the walk.
  * @param string $order largest or oldest. Defaults to largest.
  * @param string $scope tree or folder. Defaults to tree.
@@ -949,12 +966,14 @@ function buildGlobalFileList(
     int $manualMinSize,
     string $logPath,
     array &$datasetMinSizeOut,
+    array &$datasetRecordsizeOut,
     string $stopRequestPath,
     string $order = 'largest',
     string $scope = 'tree'
 ): array {
     $datasets = $autoMode ? fetchDatasetMountpoints() : [];
     $datasetMinSize = [];
+    $datasetRecordsize = $datasetRecordsizeOut;
     $fallbackLogged = false;
     $fallbackMinSize = 1024 ** 2;
 
@@ -1018,7 +1037,7 @@ function buildGlobalFileList(
             } else {
                 $name = $ds['dataset'];
                 if (!isset($datasetMinSize[$name])) {
-                    $datasetMinSize[$name] = computeAutoMinSizeForDataset($name, $logPath);
+                    $datasetMinSize[$name] = computeAutoMinSizeForDataset($name, $logPath, $datasetRecordsize);
                 }
                 $threshold = $datasetMinSize[$name];
             }
@@ -1043,6 +1062,7 @@ function buildGlobalFileList(
     $files = sortRewriteScope($files, $order, $scope, $root);
 
     $datasetMinSizeOut = $datasetMinSize;
+    $datasetRecordsizeOut = $datasetRecordsize;
     writeScanProgress($eligible, $eligibleBytes, $lastPath, $lastSize, true);
     logLine($logPath, "Scanned {$scanned} files; " . count($files) . " eligible after min-size filter");
     return $files;
@@ -1203,10 +1223,15 @@ try {
         }
     }
 
+    $datasetRecordsize = [];
+    if ($canResume && isset($state['dataset_recordsize']) && is_array($state['dataset_recordsize'])) {
+        $datasetRecordsize = $state['dataset_recordsize'];
+    }
+
     if (!$canResume) {
         logLine($logPath, "Scanning tree under {$realRoot}");
         $datasetMinSize = [];
-        $files = buildGlobalFileList($realRoot, $autoMode, $manualMinSize, $logPath, $datasetMinSize, $stopRequestPath, $order, $orderScope);
+        $files = buildGlobalFileList($realRoot, $autoMode, $manualMinSize, $logPath, $datasetMinSize, $datasetRecordsize, $stopRequestPath, $order, $orderScope);
 
         $snapshot = [
             'root' => $realRoot,
@@ -1216,6 +1241,7 @@ try {
             'min_size_mode' => $autoMode ? 'auto' : 'manual',
             'manual_min_size_bytes' => $autoMode ? null : $manualMinSize,
             'dataset_min_size' => $datasetMinSize,
+            'dataset_recordsize' => $datasetRecordsize,
             'files' => $files,
         ];
         saveJsonFile($filesSnapshotPath, $snapshot);
@@ -1295,8 +1321,12 @@ try {
         $size = (int)$entry['size'];
         $n = $i + 1;
 
+        $fileDs = classifyPathDataset($path, $datasetMountpoints);
+        $recordsize = $fileDs !== null ? datasetRecordsizeBytes($fileDs['dataset'], $datasetRecordsize) : null;
+        $state['dataset_recordsize'] = $datasetRecordsize;
         $state['current_file'] = $path;
         $state['current_size'] = $size;
+        $state['current_recordsize'] = $recordsize;
         $state['eta_seconds'] = etaSeconds($runStartedAt, $bytePrefix, $runStartIndex, $i);
         $state['updated_at'] = nowIso();
         saveJsonFile($statePath, $state);

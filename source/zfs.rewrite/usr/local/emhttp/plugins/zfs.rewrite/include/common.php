@@ -1779,6 +1779,28 @@ function zr_current_pool_snapshot(string $pool, bool $refresh = true): ?array
 }
 
 /**
+ * Format a ZFS recordsize in bytes as a compact binary size (for example 128K or 1M).
+ *
+ * @param int $bytes Recordsize in bytes.
+ * @return string Formatted size, or empty string when non-positive.
+ */
+function zr_format_recordsize(int $bytes): string
+{
+    if ($bytes <= 0) {
+        return '';
+    }
+    $units = ['B', 'K', 'M', 'G', 'T'];
+    $v = (float)$bytes;
+    $i = 0;
+    while ($v >= 1024 && $i < count($units) - 1) {
+        $v /= 1024;
+        $i++;
+    }
+    $text = abs($v - round($v)) < 0.0005 ? (string)(int)round($v) : rtrim(rtrim(sprintf('%.2f', $v), '0'), '.');
+    return $text . $units[$i];
+}
+
+/**
  * Build the pool and work rows shown on the page.
  *
  * Pool rows show the free space saved at the start of the run, the current free space, and the difference.
@@ -1824,6 +1846,7 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
                 'extra' => $fileSize,
                 'wide' => true,
             ],
+            ['group' => 'file', 'label' => 'Record Size', 'value' => ''],
         ];
     }
     $pool = zr_pool_name($state);
@@ -1895,6 +1918,10 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
     if ($file !== '' && isset($state['current_size']) && is_numeric($state['current_size'])) {
         $fileSize = zr_format_space((int)$state['current_size'], 3);
     }
+    $recordSize = '';
+    if (isset($state['current_recordsize']) && is_numeric($state['current_recordsize']) && (int)$state['current_recordsize'] > 0) {
+        $recordSize = zr_format_recordsize((int)$state['current_recordsize']);
+    }
     return [
         ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => $startValue, 'help' => $startHelp],
         ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => $currentValue, 'help' => $currentHelp],
@@ -1910,6 +1937,7 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
             'extra' => $fileSize,
             'wide' => true,
         ],
+        ['group' => 'file', 'label' => 'Record Size', 'value' => $recordSize],
     ];
 }
 
