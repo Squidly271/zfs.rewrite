@@ -1772,6 +1772,26 @@ function zr_current_pool_snapshot(string $pool, bool $refresh = true): ?array
 }
 
 /**
+ * Strip the rewrite root prefix from a file path for display.
+ *
+ * @param string $path Full file path.
+ * @param string $root Rewrite root path.
+ * @return string Relative path under $root, or $path unchanged when it does not start with $root.
+ */
+function zr_strip_root(string $path, string $root): string
+{
+    $root = rtrim(trim($root), '/');
+    if ($path === '' || $root === '') {
+        return $path;
+    }
+    $prefix = $root . '/';
+    if (str_starts_with($path, $prefix)) {
+        return substr($path, strlen($prefix));
+    }
+    return $path;
+}
+
+/**
  * Format a ZFS recordsize in bytes as a compact binary size (for example 128K or 1M).
  *
  * @param int $bytes Recordsize in bytes.
@@ -1808,14 +1828,16 @@ function zr_format_recordsize(int $bytes): string
  * @param float $percent Percent done, from bytes when the file list has sizes, otherwise from the file index. Defaults to 0.
  * @param string $fallbackPool Pool for the saved path when no run has named a pool. Defaults to empty.
  * @param bool $refreshPool True to refresh Current Pool Allocation when the cache is stale. Defaults to true.
+ * @param string $displayRoot Root prefix to strip from the displayed Current file path. Defaults to empty.
  * @return list<array{group: string, label: string, value: string, wide?: bool, extra?: string, help?: string}> Rows in display order.
  */
-function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0, string $fallbackPool = '', bool $refreshPool = true): array
+function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0, string $fallbackPool = '', bool $refreshPool = true, string $displayRoot = ''): array
 {
     $startHelp = 'Pool information at the start of the rewrite process.';
     $currentHelp = 'Updated every 30 seconds.';
     $diffHelp = 'Change in free space since the run started. You may see this decrease during a rewrite. Until the rewrite is completed, there are two copies of the file.';
     $bytesHelp = 'The rate averages all bytes rewritten over the time so far.';
+    $stripRoot = $displayRoot !== '' ? $displayRoot : (string)($state['root'] ?? '');
     if ($scanning) {
         $filesRemain = is_array($progress) ? number_format((int)($progress['files_remain'] ?? 0)) : '0';
         $bytesRemain = is_array($progress) ? zr_format_space((int)($progress['bytes_remain'] ?? 0), 3) : '0.000K';
@@ -1824,6 +1846,7 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
         if ($file !== '' && is_array($progress) && isset($progress['size']) && is_numeric($progress['size'])) {
             $fileSize = zr_format_space((int)$progress['size'], 3);
         }
+        $file = zr_strip_root($file, $stripRoot);
         return [
             ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => '', 'help' => $startHelp],
             ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => '', 'help' => $currentHelp],
@@ -1911,6 +1934,7 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
     if ($file !== '' && isset($state['current_size']) && is_numeric($state['current_size'])) {
         $fileSize = zr_format_space((int)$state['current_size'], 3);
     }
+    $file = zr_strip_root($file, $stripRoot);
     $recordSize = '';
     if (isset($state['current_recordsize']) && is_numeric($state['current_recordsize']) && (int)$state['current_recordsize'] > 0) {
         $recordSize = zr_format_recordsize((int)$state['current_recordsize']);
@@ -2250,9 +2274,10 @@ function zr_status(string $requestedRoot = '', bool $refreshPool = true): array
     $poolName = $poolRoot !== '' ? zr_pool_for_path($poolRoot) : '';
     $savedPool = $cfgRoot !== '' ? zr_pool_for_path($cfgRoot) : '';
     $fallbackPool = zr_pool_name($activeState) === '' ? $savedPool : '';
-    $spaceStats = zr_status_stats($activeState, $progress, $phase === 'scanning', $percent, $fallbackPool, $refreshPool);
-    $spaceLines = zr_stats_as_lines($spaceStats);
     $runRoot = (string)($activeState['root'] ?? ($run['root'] ?? ''));
+    $displayRoot = $runRoot !== '' ? $runRoot : $cfgRoot;
+    $spaceStats = zr_status_stats($activeState, $progress, $phase === 'scanning', $percent, $fallbackPool, $refreshPool, $displayRoot);
+    $spaceLines = zr_stats_as_lines($spaceStats);
     $runPool = $runRoot !== '' ? zr_pool_for_path($runRoot) : '';
     $poolHealth = null;
     if ($poolName !== '') {
