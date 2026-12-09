@@ -934,7 +934,7 @@ function zrHideErrors() {
  * @returns {JQuery} The tip control.
  */
 function zrHelpNode(text, label) {
-  var $wrap = $('<span>', {'class': 'zr-help'});
+  var $wrap = $('<span>', {'class': 'zr-help', 'data-help-key': label || ''});
   var $btn = $('<button>', {
     type: 'button',
     'class': 'zr-help-btn',
@@ -959,6 +959,13 @@ function zrHelpNode(text, label) {
  * @returns void
  */
 function zrPaintStats($node, data) {
+  var openHelpKey = '';
+  var openHelpPinned = false;
+  var $openHelp = $node.find('.zr-help.zr-open').first();
+  if ($openHelp.length) {
+    openHelpKey = $openHelp.attr('data-help-key') || '';
+    openHelpPinned = (zrHelpPinned === $openHelp.get(0));
+  }
   if (zrHelpPinned && $node.get(0) && $node.get(0).contains(zrHelpPinned)) {
     zrHelpPinned = null;
   }
@@ -1002,6 +1009,15 @@ function zrPaintStats($node, data) {
     seen[name].append($cell);
   });
   $.each(groups, function(_, group) { $node.append(group); });
+  if (openHelpKey) {
+    var $reopen = $node.find('.zr-help').filter(function() {
+      return $(this).attr('data-help-key') === openHelpKey;
+    }).first();
+    if ($reopen.length && (openHelpPinned || $reopen.is(':hover'))) {
+      if (openHelpPinned) zrHelpPinned = $reopen.get(0);
+      zrHelpShow($reopen, true);
+    }
+  }
 }
 
 /**
