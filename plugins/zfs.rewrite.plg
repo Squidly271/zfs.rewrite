@@ -9,13 +9,14 @@
 <!ENTITY github    "Squidly271/zfs.rewrite">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/&github;/main/plugins/&name;.plg">
 ]>
-<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="6.12.0">
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="7.0.0">
 <CHANGES>
 ###2026.12.08c
 - Info tips explain Resume when the array starts, Difference, and the Bytes done rate.
 - Bytes done and Bytes remaining sit before the file counts.
 - Remaining time sits with Started, Elapsed, and Estimated finish.
 - Status updates as soon as the first file starts after the scan.
+- Requires Unraid 7.0.0 or newer.
 
 ###2026.12.08b
 - Add a short README that explains when to use ZFS Rewrite.

@@ -8,7 +8,7 @@ The plugin walks a chosen path on a ZFS volume, builds a file list, then rewrite
 
 ## Requirements
 
-- Unraid 6.12.0 or newer
+- Unraid 7.0.0 or newer
 - At least one imported ZFS pool with a mounted dataset
 - Array started (the page shows a notice while the array is stopped)
 - OpenZFS `zfs` available on the system (`zfs rewrite` support)
