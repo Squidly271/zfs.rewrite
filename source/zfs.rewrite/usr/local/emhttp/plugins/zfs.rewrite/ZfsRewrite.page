@@ -678,10 +678,12 @@ function zrConfirmReset() {
   });
 }
 
+var zrStoppingSwal = false;
+
 /**
  * Ask before stopping after the current file.
  *
- * The dialog states that the file in progress will finish and that the zfs rewrite command is not killed. Confirming posts action stop and then loads status.
+ * The dialog states that the file in progress will finish and that the zfs rewrite command is not killed. Confirming posts action stop, shows a Stopping dialog until the run exits, and then loads status.
  *
  * @returns void
  */
@@ -695,10 +697,25 @@ function zrConfirmStop() {
     cancelButtonText:"<?=_('Cancel')?>"
   }, function(isConfirm) {
     if (!isConfirm) return;
+    zrStoppingSwal = true;
+    zrResultSwal({
+      title:"<?=_('Stopping')?>",
+      text:"<?=_('Waiting for the current file to finish...')?>",
+      type:'info',
+      showConfirmButton:false,
+      allowOutsideClick:false,
+      allowEscapeKey:false
+    });
     zrPost('stop', false).done(function(data) {
-      if (!data.ok) zrFail(data);
+      if (!data.ok) {
+        zrStoppingSwal = false;
+        zrFail(data);
+      }
       zrRefresh();
-    }).fail(function() { zrFail({}); });
+    }).fail(function() {
+      zrStoppingSwal = false;
+      zrFail({});
+    });
   });
 }
 
@@ -1167,6 +1184,16 @@ function zrApply(data) {
   $('#zr-root, #zr-custom-root, #zr-min, #zr-custom-size, #zr-order, #zr-scope, #zr-sleep, #zr-physical, #zr-cancel, #zr-default').prop('disabled', running);
   $('#zr-picker').toggleClass('zr-locked', running);
   zrDirty();
+  if (zrStoppingSwal && !running) {
+    zrStoppingSwal = false;
+    swal({
+      title:"<?=_('Stopped')?>",
+      text:phase === 'finished' ? "<?=_('The rewrite finished.')?>" : "<?=_('The rewrite has stopped.')?>",
+      type:'success',
+      showConfirmButton:true,
+      confirmButtonText:"<?=_('OK')?>"
+    });
+  }
 }
 
 /**
