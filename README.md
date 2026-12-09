@@ -64,7 +64,7 @@ A rewrite will not start while the target pool health is `DEGRADED`. Fix the poo
 | Setting | Meaning |
 | --- | --- |
 | **Root path** | Directory to walk. Must be on a ZFS volume. Custom path browses those volumes. |
-| **Minimum size** | Skip smaller files. `auto` uses `recordsize × data drives × 1.5` on raidz, and `recordsize × 1.5` otherwise. Each file is compared against its own dataset. You can also set sizes such as `512K`, `1M`, or `2G`. |
+| **Minimum size** | Minimum file size to rewrite. Auto selects based upon `recordsize × data drives × 1.5` on raidz, and `recordsize × 1.5` otherwise. Each file is compared with its own dataset. You can also pass a size such as `512K`, `1M`, or `2G`. Auto is usually the correct option, as files smaller than the calculated size do not gain any space or performance improvements. |
 | **Rewrite order** | **Largest to smallest** or **Oldest to newest**. |
 | **Apply order to** | **Entire tree** sorts every file together. **Individual folders** sorts each top-level folder, then rewrites that folder before the next. |
 | **Sleep between files (ms)** | Wait this many milliseconds after each rewrite returns. Use `0` for no wait. |
