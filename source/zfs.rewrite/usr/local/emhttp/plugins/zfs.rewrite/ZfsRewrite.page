@@ -83,7 +83,6 @@ $zfsMissing = zr_zfs_bin() === null;
   </div>
   <div class="zr-stats">
     <div class="zr-stat zr-stat-wide"><span class="zr-stat-label">Current file</span><div class="zr-stat-file"><span class="zr-stat-value"></span></div></div>
-    <div class="zr-stat"><span class="zr-stat-label">Record Size</span><span class="zr-stat-value"></span></div>
   </div>
 </div>
 <div id="zr-error-count"><div class="zr-stat"><span class="zr-stat-label">_(Errors)_</span><span class="zr-stat-value">0</span></div></div>
@@ -827,9 +826,9 @@ function zrPaintErrors(data) {
     'aria-label': "<?=_('Errors')?> " + zrNum(count)
   });
   $count.find('.zr-stat-value').text(zrNum(count));
-  var $file = $('#zr-report > .zr-stats').has('.zr-stat-wide').last();
-  if ($file.length) {
-    $file.addClass('zr-file-row').append($count);
+  var $work = $('#zr-report > .zr-stats[data-group="work"]').last();
+  if ($work.length) {
+    $work.append($count);
   } else {
     $('#zr-report').append($count);
   }
@@ -978,7 +977,7 @@ function zrPaintStats($node, data) {
   $.each(stats, function(_, stat) {
     var name = stat.group || 'work';
     if (!seen[name]) {
-      seen[name] = $('<div>', {'class': 'zr-stats'});
+      seen[name] = $('<div>', {'class': 'zr-stats', 'data-group': name});
       groups.push(seen[name]);
     }
     var $cell = $('<div>', {'class': 'zr-stat' + (stat.wide ? ' zr-stat-wide' : '')});

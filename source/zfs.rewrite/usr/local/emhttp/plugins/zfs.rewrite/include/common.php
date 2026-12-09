@@ -1862,7 +1862,6 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
                 'extra' => $fileSize,
                 'wide' => true,
             ],
-            ['group' => 'file', 'label' => 'Record Size', 'value' => ''],
         ];
     }
     $pool = zr_pool_name($state);
@@ -1954,7 +1953,6 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
             'extra' => $fileSize,
             'wide' => true,
         ],
-        ['group' => 'file', 'label' => 'Record Size', 'value' => $recordSize],
     ];
 }
 
