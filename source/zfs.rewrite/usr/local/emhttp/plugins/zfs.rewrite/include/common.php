@@ -20,7 +20,6 @@ const ZR_BOOT_CFG = ZR_BOOT_DIR . '/zfsrewrite.cfg';
 const ZR_PLUGIN_ROOT = '/usr/local/emhttp/plugins/zfs.rewrite';
 const ZR_START = ZR_PLUGIN_ROOT . '/scripts/start.sh';
 
-const ZR_CFG = ZR_DATA . '/zfsrewrite.cfg';
 const ZR_STATE = ZR_BOOT_DIR . '/zfs-rewrite-state.json';
 const ZR_LOCK = ZR_LIVE . '/zfs-rewrite.lock';
 const ZR_PID = ZR_LIVE . '/zfsrewrite.pid';
@@ -86,7 +85,7 @@ function zr_parse_cfg(string $path): array
 /**
  * Read the saved settings.
  *
- * Start from zr_defaults(). Apply the flash file, then let the appdata file override the same keys.
+ * Start from zr_defaults() and apply the flash settings file.
  * Only string values for known keys are copied.
  *
  * @return array<string, string> The merged settings.
@@ -95,12 +94,9 @@ function zr_read_cfg(): array
 {
     $cfg = zr_defaults();
     $boot = zr_parse_cfg(ZR_BOOT_CFG);
-    $app = zr_parse_cfg(ZR_CFG);
-    foreach ([$boot, $app] as $layer) {
-        foreach ($cfg as $key => $unused) {
-            if (isset($layer[$key]) && is_string($layer[$key])) {
-                $cfg[$key] = $layer[$key];
-            }
+    foreach ($cfg as $key => $unused) {
+        if (isset($boot[$key]) && is_string($boot[$key])) {
+            $cfg[$key] = $boot[$key];
         }
     }
     return $cfg;
@@ -138,7 +134,7 @@ function zr_ini_quote(string $value): string
 /**
  * Write the settings.
  *
- * The flash file is always written. The appdata file is written only when the array is Started.
+ * Write the settings to the flash settings file.
  * Unknown keys are dropped. Each known key is quoted with zr_ini_quote().
  *
  * @param array<string, string> $cfg Settings to store.
@@ -152,9 +148,6 @@ function zr_write_cfg(array $cfg): void
     }
     if (zr_ensure_dir(dirname(ZR_BOOT_CFG))) {
         file_put_contents(ZR_BOOT_CFG, $body, LOCK_EX);
-    }
-    if (zr_array_started() && zr_ensure_dir(ZR_DATA)) {
-        file_put_contents(ZR_CFG, $body, LOCK_EX);
     }
 }
 
@@ -600,10 +593,12 @@ function zr_publish_start(): array
  * Replace the last status message on the channel.
  *
  * The publisher keeps one message and writes a new one every 30 seconds. A reloaded page receives that message at once, so a cleared run stays on screen until the next pass. This sends the status as it is now. The no-listener abort is left off so this request cannot exit the web process.
+ * When $refreshPool is false, Current Pool Allocation reuses the saved snapshot and does not run zpool list. The 30 second publisher keeps $refreshPool true.
  *
+ * @param bool $refreshPool True to refresh pool numbers when the cache is stale. Defaults to true.
  * @return void
  */
-function zr_publish_status(): void
+function zr_publish_status(bool $refreshPool = true): void
 {
     if (!function_exists('publish')) {
         if (($_SERVER['DOCUMENT_ROOT'] ?? '') === '') {
@@ -615,7 +610,7 @@ function zr_publish_status(): void
         }
         require_once $publish;
     }
-    $payload = json_encode(zr_status(''), JSON_UNESCAPED_SLASHES);
+    $payload = json_encode(zr_status('', $refreshPool), JSON_UNESCAPED_SLASHES);
     if ($payload === false) {
         return;
     }
@@ -1698,14 +1693,16 @@ function zr_pool_rows(): array
 }
 
 /**
- * Return pool numbers saved less than 30 seconds ago.
+ * Return pool numbers from the on-disk cache.
  *
- * The file is /tmp/zfs.rewrite-pool-free.json. It must be for this pool and must contain free, allocated, size, frag, health, and a timestamp. A timestamp of 30 seconds or older is stale.
+ * The file is /tmp/zfs.rewrite-pool-free.json. It must be for this pool and must contain free, allocated, size, frag, health, and a timestamp.
+ * When $freshOnly is true, a timestamp of 30 seconds or older is rejected.
  *
  * @param string $pool Pool name the cache must match.
+ * @param bool $freshOnly True to require a cache younger than 30 seconds. Defaults to true.
  * @return array{free: int, allocated: int|null, size: int|null, frag: int|null, health: string|null}|null Null when the cache cannot be used.
  */
-function zr_saved_pool_snapshot(string $pool): ?array
+function zr_saved_pool_snapshot(string $pool, bool $freshOnly = true): ?array
 {
     if (!is_file(ZR_POOL_CACHE)) {
         return null;
@@ -1717,7 +1714,7 @@ function zr_saved_pool_snapshot(string $pool): ?array
     if (!array_key_exists('frag', $saved) || !array_key_exists('health', $saved) || !array_key_exists('allocated', $saved) || !array_key_exists('size', $saved)) {
         return null;
     }
-    if ((time() - (int)$saved['at']) >= ZR_POOL_CACHE_SECONDS) {
+    if ($freshOnly && (time() - (int)$saved['at']) >= ZR_POOL_CACHE_SECONDS) {
         return null;
     }
     return [
@@ -1734,21 +1731,26 @@ function zr_saved_pool_snapshot(string $pool): ?array
  *
  * A fresh cache hit returns immediately. After zpool list, the cache timestamp is checked again before the file is replaced.
  * A newer copy written by another status call is kept, and the temp file from this call is removed.
+ * When $refresh is false, a stale cache is reused and zpool list is not run. That keeps Current Pool Allocation on the publisher's 30 second pass during per-file status publishes.
  *
  * @param string $pool Pool name.
- * @return array{free: int, allocated: int|null, size: int|null, frag: int|null, health: string|null}|null Null when zpool list fails.
+ * @param bool $refresh True to run zpool list when the fresh cache is missing. Defaults to true.
+ * @return array{free: int, allocated: int|null, size: int|null, frag: int|null, health: string|null}|null Null when no snapshot is available.
  */
-function zr_current_pool_snapshot(string $pool): ?array
+function zr_current_pool_snapshot(string $pool, bool $refresh = true): ?array
 {
-    $saved = zr_saved_pool_snapshot($pool);
+    $saved = zr_saved_pool_snapshot($pool, true);
     if ($saved !== null) {
         return $saved;
+    }
+    if (!$refresh) {
+        return zr_saved_pool_snapshot($pool, false);
     }
     $snap = zr_pool_snapshot($pool);
     if ($snap === null) {
         return null;
     }
-    $saved = zr_saved_pool_snapshot($pool);
+    $saved = zr_saved_pool_snapshot($pool, true);
     if ($saved !== null) {
         return $saved;
     }
@@ -1760,7 +1762,7 @@ function zr_current_pool_snapshot(string $pool): ?array
     if (file_put_contents($tmp, $payload) === false) {
         return $snap;
     }
-    $saved = zr_saved_pool_snapshot($pool);
+    $saved = zr_saved_pool_snapshot($pool, true);
     if ($saved !== null) {
         @unlink($tmp);
         return $saved;
@@ -1770,22 +1772,72 @@ function zr_current_pool_snapshot(string $pool): ?array
 }
 
 /**
+ * Strip the rewrite root prefix from a file path for display.
+ *
+ * @param string $path Full file path.
+ * @param string $root Rewrite root path.
+ * @return string Relative path under $root, or $path unchanged when it does not start with $root.
+ */
+function zr_strip_root(string $path, string $root): string
+{
+    $root = rtrim(trim($root), '/');
+    if ($path === '' || $root === '') {
+        return $path;
+    }
+    $prefix = $root . '/';
+    if (str_starts_with($path, $prefix)) {
+        return substr($path, strlen($prefix));
+    }
+    return $path;
+}
+
+/**
+ * Format a ZFS recordsize in bytes as a compact binary size (for example 128K or 1M).
+ *
+ * @param int $bytes Recordsize in bytes.
+ * @return string Formatted size, or empty string when non-positive.
+ */
+function zr_format_recordsize(int $bytes): string
+{
+    if ($bytes <= 0) {
+        return '';
+    }
+    $units = ['B', 'K', 'M', 'G', 'T'];
+    $v = (float)$bytes;
+    $i = 0;
+    while ($v >= 1024 && $i < count($units) - 1) {
+        $v /= 1024;
+        $i++;
+    }
+    $text = abs($v - round($v)) < 0.0005 ? (string)(int)round($v) : rtrim(rtrim(sprintf('%.2f', $v), '0'), '.');
+    return $text . $units[$i];
+}
+
+/**
  * Build the pool and work rows shown on the page.
  *
  * Pool rows show the free space saved at the start of the run, the current free space, and the difference.
- * Work rows show files and bytes done and remaining. Bytes done shows the size, then the percent in brackets, then the rate in parentheses while the run is moving.
- * A scan fills files remaining, bytes remaining, and the path currently being visited. The other rows stay empty.
+ * Work rows show bytes done and remaining, then files done and remaining. Bytes done shows the size, then the percent in brackets, then the rate in parentheses while the run is moving.
+ * A scan fills bytes remaining, files remaining, and the path currently being visited. The other rows stay empty.
  * When the state names no pool, $fallbackPool supplies the current allocation only. Starting allocation and the difference stay empty.
+ * Starting Pool Allocation, Current Pool Allocation, Difference, and Bytes done can include a help tip for the page info icon.
  *
  * @param array<string, mixed> $state Rewrite state, including free_baseline.
  * @param array<string, int|float>|null $progress Counts and byte totals for the current position. Null when there is no list yet.
  * @param bool $scanning True while the tree walk has not finished. Defaults to false.
  * @param float $percent Percent done, from bytes when the file list has sizes, otherwise from the file index. Defaults to 0.
  * @param string $fallbackPool Pool for the saved path when no run has named a pool. Defaults to empty.
- * @return list<array{group: string, label: string, value: string, wide?: bool, extra?: string}> Rows in display order.
+ * @param bool $refreshPool True to refresh Current Pool Allocation when the cache is stale. Defaults to true.
+ * @param string $displayRoot Root prefix to strip from the displayed Current file path. Defaults to empty.
+ * @return list<array{group: string, label: string, value: string, wide?: bool, extra?: string, help?: string}> Rows in display order.
  */
-function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0, string $fallbackPool = ''): array
+function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0, string $fallbackPool = '', bool $refreshPool = true, string $displayRoot = ''): array
 {
+    $startHelp = 'Pool information at the start of the rewrite process.';
+    $currentHelp = 'Updated every 30 seconds.';
+    $diffHelp = 'Change in free space since the run started. You may see this decrease during a rewrite. Until the rewrite is completed, there are two copies of the file.';
+    $bytesHelp = 'The rate averages all bytes rewritten over the time so far.';
+    $stripRoot = $displayRoot !== '' ? $displayRoot : (string)($state['root'] ?? '');
     if ($scanning) {
         $filesRemain = is_array($progress) ? number_format((int)($progress['files_remain'] ?? 0)) : '0';
         $bytesRemain = is_array($progress) ? zr_format_space((int)($progress['bytes_remain'] ?? 0), 3) : '0.000K';
@@ -1794,21 +1846,22 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
         if ($file !== '' && is_array($progress) && isset($progress['size']) && is_numeric($progress['size'])) {
             $fileSize = zr_format_space((int)$progress['size'], 3);
         }
+        $file = zr_strip_root($file, $stripRoot);
         return [
-            ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => ''],
-            ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => ''],
-            ['group' => 'pool', 'label' => 'Difference', 'value' => ''],
+            ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => '', 'help' => $startHelp],
+            ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => '', 'help' => $currentHelp],
+            ['group' => 'pool', 'label' => 'Difference', 'value' => '', 'help' => $diffHelp],
+            ['group' => 'work', 'label' => 'Bytes done', 'value' => '', 'help' => $bytesHelp],
+            ['group' => 'work', 'label' => 'Bytes remaining', 'value' => $bytesRemain],
             ['group' => 'work', 'label' => 'Files done', 'value' => ''],
             ['group' => 'work', 'label' => 'Files remaining', 'value' => $filesRemain],
-            ['group' => 'work', 'label' => 'Bytes done', 'value' => ''],
-            ['group' => 'work', 'label' => 'Bytes remaining', 'value' => $bytesRemain],
             [
                 'group' => 'file',
                 'label' => 'Current file',
                 'value' => $file,
-                'extra' => $fileSize,
                 'wide' => true,
             ],
+            ['group' => 'file', 'label' => 'Size', 'value' => $fileSize],
         ];
     }
     $pool = zr_pool_name($state);
@@ -1831,7 +1884,7 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
     $diffValue = '';
     $currentSnap = null;
     if ($pool !== '') {
-        $currentSnap = zr_current_pool_snapshot($pool);
+        $currentSnap = zr_current_pool_snapshot($pool, $refreshPool);
         if ($currentSnap !== null) {
             $current = (int)$currentSnap['free'];
             $currentAlloc = isset($currentSnap['allocated']) && is_numeric($currentSnap['allocated']) ? (int)$currentSnap['allocated'] : null;
@@ -1880,21 +1933,26 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
     if ($file !== '' && isset($state['current_size']) && is_numeric($state['current_size'])) {
         $fileSize = zr_format_space((int)$state['current_size'], 3);
     }
+    $file = zr_strip_root($file, $stripRoot);
+    $recordSize = '';
+    if (isset($state['current_recordsize']) && is_numeric($state['current_recordsize']) && (int)$state['current_recordsize'] > 0) {
+        $recordSize = zr_format_recordsize((int)$state['current_recordsize']);
+    }
     return [
-        ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => $startValue],
-        ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => $currentValue],
-        ['group' => 'pool', 'label' => 'Difference', 'value' => $diffValue],
+        ['group' => 'pool', 'label' => 'Starting Pool Allocation', 'value' => $startValue, 'help' => $startHelp],
+        ['group' => 'pool', 'label' => 'Current Pool Allocation', 'value' => $currentValue, 'help' => $currentHelp],
+        ['group' => 'pool', 'label' => 'Difference', 'value' => $diffValue, 'help' => $diffHelp],
+        ['group' => 'work', 'label' => 'Bytes done', 'value' => $bytesDone, 'help' => $bytesHelp],
+        ['group' => 'work', 'label' => 'Bytes remaining', 'value' => $bytesRemain],
         ['group' => 'work', 'label' => 'Files done', 'value' => $filesDone],
         ['group' => 'work', 'label' => 'Files remaining', 'value' => $filesRemain],
-        ['group' => 'work', 'label' => 'Bytes done', 'value' => $bytesDone],
-        ['group' => 'work', 'label' => 'Bytes remaining', 'value' => $bytesRemain],
         [
             'group' => 'file',
             'label' => 'Current file',
             'value' => $file,
-            'extra' => $fileSize,
             'wide' => true,
         ],
+        ['group' => 'file', 'label' => 'Size', 'value' => $fileSize],
     ];
 }
 
@@ -1958,7 +2016,6 @@ function zr_reset_settings(): array
     }
     zr_clear_saved_progress();
     @unlink(ZR_STOP);
-    @unlink(ZR_CFG);
     @unlink(ZR_BOOT_CFG);
     zr_publish_status();
     zr_syslog('Settings reset to defaults');
@@ -2100,10 +2157,11 @@ function zr_byte_prefix(string $snapshotPath): ?array
  *
  * @param string $requestedRoot Root chosen on this tab. Empty uses the saved setting for pool health.
  * published_at is the time the progress files were read. The page ignores an older message that arrives later.
+ * @param bool $refreshPool True to refresh Current Pool Allocation when the cache is stale. Defaults to true. Per-file publishes pass false so pool numbers stay on the 30 second publisher.
  *
  * @return array<string, mixed> Status fields consumed by zrApply(). Includes phase, running, progress counts, clocks, stats, errors, pool, cfg_root, run_pool, degraded, and published_at.
  */
-function zr_status(string $requestedRoot = ''): array
+function zr_status(string $requestedRoot = '', bool $refreshPool = true): array
 {
     $publishedAt = microtime(true);
     $running = zr_running();
@@ -2214,13 +2272,14 @@ function zr_status(string $requestedRoot = ''): array
     $poolName = $poolRoot !== '' ? zr_pool_for_path($poolRoot) : '';
     $savedPool = $cfgRoot !== '' ? zr_pool_for_path($cfgRoot) : '';
     $fallbackPool = zr_pool_name($activeState) === '' ? $savedPool : '';
-    $spaceStats = zr_status_stats($activeState, $progress, $phase === 'scanning', $percent, $fallbackPool);
-    $spaceLines = zr_stats_as_lines($spaceStats);
     $runRoot = (string)($activeState['root'] ?? ($run['root'] ?? ''));
+    $displayRoot = $runRoot !== '' ? $runRoot : $cfgRoot;
+    $spaceStats = zr_status_stats($activeState, $progress, $phase === 'scanning', $percent, $fallbackPool, $refreshPool, $displayRoot);
+    $spaceLines = zr_stats_as_lines($spaceStats);
     $runPool = $runRoot !== '' ? zr_pool_for_path($runRoot) : '';
     $poolHealth = null;
     if ($poolName !== '') {
-        $poolSnap = zr_current_pool_snapshot($poolName);
+        $poolSnap = zr_current_pool_snapshot($poolName, $refreshPool);
         $poolHealth = is_array($poolSnap) ? ($poolSnap['health'] ?? null) : null;
     }
     $started = '';

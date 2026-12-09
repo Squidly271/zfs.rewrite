@@ -64,7 +64,7 @@ function zr_path_mounted(string $path): bool
 /**
  * Decide whether auto-resume should wait, stop, or continue.
  *
- * Null means the array is Started, appdata is mounted, and the rewrite root is mounted.
+ * Null means the array is Started and the rewrite root is mounted.
  * stopped means the array is Stopped or Stopping, and the caller should exit without logging an error.
  * Any other string is a reason to keep waiting, or to log and give up once the deadline passes.
  *
@@ -80,9 +80,6 @@ function zr_resume_wait_reason(string $root): ?string
     }
     if ($fs !== 'Started') {
         return 'array state is ' . ($fs !== '' ? $fs : 'unknown');
-    }
-    if (!zr_path_mounted('/mnt/user/appdata')) {
-        return 'appdata is not mounted';
     }
     if (!zr_path_mounted($root)) {
         return 'root is not mounted: ' . $root;
