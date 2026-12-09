@@ -600,10 +600,12 @@ function zr_publish_start(): array
  * Replace the last status message on the channel.
  *
  * The publisher keeps one message and writes a new one every 30 seconds. A reloaded page receives that message at once, so a cleared run stays on screen until the next pass. This sends the status as it is now. The no-listener abort is left off so this request cannot exit the web process.
+ * When $refreshPool is false, Current Pool Allocation reuses the saved snapshot and does not run zpool list. The 30 second publisher keeps $refreshPool true.
  *
+ * @param bool $refreshPool True to refresh pool numbers when the cache is stale. Defaults to true.
  * @return void
  */
-function zr_publish_status(): void
+function zr_publish_status(bool $refreshPool = true): void
 {
     if (!function_exists('publish')) {
         if (($_SERVER['DOCUMENT_ROOT'] ?? '') === '') {
@@ -615,7 +617,7 @@ function zr_publish_status(): void
         }
         require_once $publish;
     }
-    $payload = json_encode(zr_status(''), JSON_UNESCAPED_SLASHES);
+    $payload = json_encode(zr_status('', $refreshPool), JSON_UNESCAPED_SLASHES);
     if ($payload === false) {
         return;
     }
@@ -1698,14 +1700,16 @@ function zr_pool_rows(): array
 }
 
 /**
- * Return pool numbers saved less than 30 seconds ago.
+ * Return pool numbers from the on-disk cache.
  *
- * The file is /tmp/zfs.rewrite-pool-free.json. It must be for this pool and must contain free, allocated, size, frag, health, and a timestamp. A timestamp of 30 seconds or older is stale.
+ * The file is /tmp/zfs.rewrite-pool-free.json. It must be for this pool and must contain free, allocated, size, frag, health, and a timestamp.
+ * When $freshOnly is true, a timestamp of 30 seconds or older is rejected.
  *
  * @param string $pool Pool name the cache must match.
+ * @param bool $freshOnly True to require a cache younger than 30 seconds. Defaults to true.
  * @return array{free: int, allocated: int|null, size: int|null, frag: int|null, health: string|null}|null Null when the cache cannot be used.
  */
-function zr_saved_pool_snapshot(string $pool): ?array
+function zr_saved_pool_snapshot(string $pool, bool $freshOnly = true): ?array
 {
     if (!is_file(ZR_POOL_CACHE)) {
         return null;
@@ -1717,7 +1721,7 @@ function zr_saved_pool_snapshot(string $pool): ?array
     if (!array_key_exists('frag', $saved) || !array_key_exists('health', $saved) || !array_key_exists('allocated', $saved) || !array_key_exists('size', $saved)) {
         return null;
     }
-    if ((time() - (int)$saved['at']) >= ZR_POOL_CACHE_SECONDS) {
+    if ($freshOnly && (time() - (int)$saved['at']) >= ZR_POOL_CACHE_SECONDS) {
         return null;
     }
     return [
@@ -1734,21 +1738,26 @@ function zr_saved_pool_snapshot(string $pool): ?array
  *
  * A fresh cache hit returns immediately. After zpool list, the cache timestamp is checked again before the file is replaced.
  * A newer copy written by another status call is kept, and the temp file from this call is removed.
+ * When $refresh is false, a stale cache is reused and zpool list is not run. That keeps Current Pool Allocation on the publisher's 30 second pass during per-file status publishes.
  *
  * @param string $pool Pool name.
- * @return array{free: int, allocated: int|null, size: int|null, frag: int|null, health: string|null}|null Null when zpool list fails.
+ * @param bool $refresh True to run zpool list when the fresh cache is missing. Defaults to true.
+ * @return array{free: int, allocated: int|null, size: int|null, frag: int|null, health: string|null}|null Null when no snapshot is available.
  */
-function zr_current_pool_snapshot(string $pool): ?array
+function zr_current_pool_snapshot(string $pool, bool $refresh = true): ?array
 {
-    $saved = zr_saved_pool_snapshot($pool);
+    $saved = zr_saved_pool_snapshot($pool, true);
     if ($saved !== null) {
         return $saved;
+    }
+    if (!$refresh) {
+        return zr_saved_pool_snapshot($pool, false);
     }
     $snap = zr_pool_snapshot($pool);
     if ($snap === null) {
         return null;
     }
-    $saved = zr_saved_pool_snapshot($pool);
+    $saved = zr_saved_pool_snapshot($pool, true);
     if ($saved !== null) {
         return $saved;
     }
@@ -1760,7 +1769,7 @@ function zr_current_pool_snapshot(string $pool): ?array
     if (file_put_contents($tmp, $payload) === false) {
         return $snap;
     }
-    $saved = zr_saved_pool_snapshot($pool);
+    $saved = zr_saved_pool_snapshot($pool, true);
     if ($saved !== null) {
         @unlink($tmp);
         return $saved;
@@ -1783,9 +1792,10 @@ function zr_current_pool_snapshot(string $pool): ?array
  * @param bool $scanning True while the tree walk has not finished. Defaults to false.
  * @param float $percent Percent done, from bytes when the file list has sizes, otherwise from the file index. Defaults to 0.
  * @param string $fallbackPool Pool for the saved path when no run has named a pool. Defaults to empty.
+ * @param bool $refreshPool True to refresh Current Pool Allocation when the cache is stale. Defaults to true.
  * @return list<array{group: string, label: string, value: string, wide?: bool, extra?: string, help?: string}> Rows in display order.
  */
-function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0, string $fallbackPool = ''): array
+function zr_status_stats(array $state, ?array $progress = null, bool $scanning = false, float $percent = 0.0, string $fallbackPool = '', bool $refreshPool = true): array
 {
     $diffHelp = 'Change in free space since the run started.';
     $bytesHelp = 'The rate averages all bytes rewritten over the time so far.';
@@ -1834,7 +1844,7 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
     $diffValue = '';
     $currentSnap = null;
     if ($pool !== '') {
-        $currentSnap = zr_current_pool_snapshot($pool);
+        $currentSnap = zr_current_pool_snapshot($pool, $refreshPool);
         if ($currentSnap !== null) {
             $current = (int)$currentSnap['free'];
             $currentAlloc = isset($currentSnap['allocated']) && is_numeric($currentSnap['allocated']) ? (int)$currentSnap['allocated'] : null;
@@ -2103,10 +2113,11 @@ function zr_byte_prefix(string $snapshotPath): ?array
  *
  * @param string $requestedRoot Root chosen on this tab. Empty uses the saved setting for pool health.
  * published_at is the time the progress files were read. The page ignores an older message that arrives later.
+ * @param bool $refreshPool True to refresh Current Pool Allocation when the cache is stale. Defaults to true. Per-file publishes pass false so pool numbers stay on the 30 second publisher.
  *
  * @return array<string, mixed> Status fields consumed by zrApply(). Includes phase, running, progress counts, clocks, stats, errors, pool, cfg_root, run_pool, degraded, and published_at.
  */
-function zr_status(string $requestedRoot = ''): array
+function zr_status(string $requestedRoot = '', bool $refreshPool = true): array
 {
     $publishedAt = microtime(true);
     $running = zr_running();
@@ -2217,13 +2228,13 @@ function zr_status(string $requestedRoot = ''): array
     $poolName = $poolRoot !== '' ? zr_pool_for_path($poolRoot) : '';
     $savedPool = $cfgRoot !== '' ? zr_pool_for_path($cfgRoot) : '';
     $fallbackPool = zr_pool_name($activeState) === '' ? $savedPool : '';
-    $spaceStats = zr_status_stats($activeState, $progress, $phase === 'scanning', $percent, $fallbackPool);
+    $spaceStats = zr_status_stats($activeState, $progress, $phase === 'scanning', $percent, $fallbackPool, $refreshPool);
     $spaceLines = zr_stats_as_lines($spaceStats);
     $runRoot = (string)($activeState['root'] ?? ($run['root'] ?? ''));
     $runPool = $runRoot !== '' ? zr_pool_for_path($runRoot) : '';
     $poolHealth = null;
     if ($poolName !== '') {
-        $poolSnap = zr_current_pool_snapshot($poolName);
+        $poolSnap = zr_current_pool_snapshot($poolName, $refreshPool);
         $poolHealth = is_array($poolSnap) ? ($poolSnap['health'] ?? null) : null;
     }
     $started = '';

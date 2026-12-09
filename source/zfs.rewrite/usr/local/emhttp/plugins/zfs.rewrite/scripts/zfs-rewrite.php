@@ -265,18 +265,20 @@ function notifyRewriteFinished(string $root, int $completed, int $failed, int $t
 /**
  * Publish the current status for open pages.
  *
- * Loads common.php when needed and replaces the last nchan status message. Used after the scan ends and the first file is ready, so the page does not wait for the next 30 second pass.
+ * Loads common.php when needed and replaces the last nchan status message. Used after the scan ends and after each file completes, so the page does not wait for the next 30 second pass.
+ * Pass false for $refreshPool on per-file publishes so Current Pool Allocation stays on the publisher's 30 second refresh.
  *
+ * @param bool $refreshPool True to refresh pool numbers when the cache is stale. Defaults to true.
  * @return void
  */
-function publishStatusNow(): void
+function publishStatusNow(bool $refreshPool = true): void
 {
     $common = dirname(__DIR__) . '/include/common.php';
     if (!is_file($common)) {
         return;
     }
     require_once $common;
-    zr_publish_status();
+    zr_publish_status($refreshPool);
 }
 
 /**
@@ -1320,6 +1322,7 @@ try {
         $state['last_path'] = $path;
         $state['updated_at'] = nowIso();
         saveJsonFile($statePath, $state);
+        publishStatusNow(false);
 
         if ($sleepMs > 0) {
             $left = $sleepMs;
