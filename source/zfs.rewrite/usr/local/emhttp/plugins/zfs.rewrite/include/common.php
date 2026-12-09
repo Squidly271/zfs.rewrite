@@ -1859,9 +1859,9 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
                 'group' => 'file',
                 'label' => 'Current file',
                 'value' => $file,
-                'extra' => $fileSize,
                 'wide' => true,
             ],
+            ['group' => 'file', 'label' => 'Size', 'value' => $fileSize],
         ];
     }
     $pool = zr_pool_name($state);
@@ -1950,9 +1950,9 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
             'group' => 'file',
             'label' => 'Current file',
             'value' => $file,
-            'extra' => $fileSize,
             'wide' => true,
         ],
+        ['group' => 'file', 'label' => 'Size', 'value' => $fileSize],
     ];
 }
 
