@@ -959,7 +959,9 @@ function zrHelpNode(text, label) {
  * @returns void
  */
 function zrPaintStats($node, data) {
-  zrHelpHide();
+  if (zrHelpPinned && $node.get(0) && $node.get(0).contains(zrHelpPinned)) {
+    zrHelpPinned = null;
+  }
   zrErrorCountNode().detach();
   $node.empty();
   var stats = data.stats || [];
