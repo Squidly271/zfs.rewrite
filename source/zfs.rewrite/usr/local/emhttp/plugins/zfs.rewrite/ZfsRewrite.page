@@ -959,6 +959,33 @@ function zrHelpNode(text, label) {
  * @returns void
  */
 function zrPaintStats($node, data) {
+  var stats = data.stats || [];
+  var layoutKey = stats.length ? $.map(stats, function(s) {
+    return (s.group || 'work') + ':' + (s.label || '') + ':' + (s.wide ? '1' : '0') + ':' + (s.help || '');
+  }).join('|') : '';
+  if (layoutKey && $node.data('zrLayout') === layoutKey) {
+    var $cells = $node.find('> .zr-stats > .zr-stat');
+    if ($cells.length === stats.length) {
+      $.each(stats, function(i, stat) {
+        var $cell = $cells.eq(i);
+        var val = stat.value || '';
+        var $value = $cell.find('.zr-stat-value').first();
+        if ($value.text() !== val) $value.text(val);
+        $value.toggleClass('zr-stat-lines', String(val).indexOf('\n') !== -1);
+        if (stat.wide) {
+          var $extra = $cell.find('.zr-stat-extra');
+          if (stat.extra) {
+            if ($extra.length) $extra.text(stat.extra);
+            else $cell.find('.zr-stat-file').append($('<span>', {'class': 'zr-stat-extra', text: stat.extra}));
+          } else if ($extra.length) {
+            $extra.remove();
+          }
+        }
+      });
+      return;
+    }
+  }
+  $node.data('zrLayout', layoutKey);
   var openHelpKey = '';
   var openHelpPinned = false;
   var $openHelp = $node.find('.zr-help.zr-open').first();
@@ -971,7 +998,6 @@ function zrPaintStats($node, data) {
   }
   zrErrorCountNode().detach();
   $node.empty();
-  var stats = data.stats || [];
   if (!stats.length) {
     var lines = data.free_lines || [];
     if (!lines.length && data.free_line) lines = String(data.free_line).split('\n');
