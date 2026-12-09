@@ -324,7 +324,7 @@ function runCmd(string $cmd): array
 /**
  * Read a JSON object.
  *
- * Unlike zr_read_json(), there is no size cap. A missing file, empty file, or non-object returns an empty array.
+ * There is no size cap, matching zr_read_json(). A missing file, empty file, or non-object returns an empty array.
  *
  * @param string $path Absolute path.
  * @return array<string, mixed> Decoded object, or an empty array.
@@ -1071,16 +1071,26 @@ function buildGlobalFileList(
 /**
  * Build the shell command that rewrites one file.
  *
- * The command cds into the parent directory and runs zfs rewrite -v on the file name.
+ * Reject changed or out-of-root paths, then enter and verify the physical parent directory.
+ * Recheck the final component before running zfs rewrite -v on the file name.
  * --physical adds -P, which keeps each block's original birth time.
  * The file name follows -- so a name that starts with a dash is still a file.
  *
  * @param string $path Absolute file path.
  * @param bool $physical True to pass -P.
+ * @param string $root Canonical root selected for this run.
+ * @throws RuntimeException When the saved path no longer resolves to an eligible file.
  * @return string A sh -c command with the inner command quoted.
  */
-function buildFileRewriteCommand(string $path, bool $physical): string
+function buildFileRewriteCommand(string $path, bool $physical, string $root): string
 {
+    clearstatcache(true);
+    $resolved = realpath($path);
+    $prefix = rtrim($root, '/') . '/';
+    if ($resolved === false || $resolved !== $path ||
+        !str_starts_with($resolved, $prefix) || !is_file($path)) {
+        throw new RuntimeException('Rewrite target is missing, changed, or outside the selected root: ' . $path);
+    }
     $dir = dirname($path);
     $file = basename($path);
     $flags = '-v';
@@ -1088,7 +1098,14 @@ function buildFileRewriteCommand(string $path, bool $physical): string
         $flags .= ' -P';
     }
     $rewrite = 'zfs rewrite ' . $flags . ' -- ';
-    $inner = 'cd ' . escapeshellarg($dir) . ' && ' . $rewrite . escapeshellarg($file);
+    // Check after cd as well: a parent may have changed since realpath().
+    // Once entered, the shell keeps this directory even if its pathname changes.
+    // A sentinel preserves trailing newlines in directory names.
+    $localFile = escapeshellarg('./' . $file);
+    $inner = 'cd -P ' . escapeshellarg($dir)
+        . ' && [ "$(pwd -P && printf .)" = ' . escapeshellarg($dir . "\n.") . ' ]'
+        . ' && [ -f ' . $localFile . ' ] && [ ! -L ' . $localFile . ' ]'
+        . ' && ' . $rewrite . escapeshellarg($file);
     return 'sh -c ' . escapeshellarg($inner);
 }
 
@@ -1334,19 +1351,14 @@ try {
 
         logLine($logPath, "[{$n}/{$total}] file={$path} size=" . formatBytes($size));
 
-        if (is_link($path)) {
-            logLine($logPath, "  -> SKIPPED (symlink)");
-            $state['next_index'] = $i + 1;
-            $state['last_path'] = $path;
-            $state['updated_at'] = nowIso();
-            saveJsonFile($statePath, $state);
-            continue;
+        try {
+            $cmd = buildFileRewriteCommand($path, $physical, $realRoot);
+            logLine($logPath, "  cmd={$cmd}");
+            [$exitCode, $output] = runCmd($cmd);
+        } catch (RuntimeException $error) {
+            $exitCode = 1;
+            $output = [$error->getMessage()];
         }
-
-        $cmd = buildFileRewriteCommand($path, $physical);
-        logLine($logPath, "  cmd={$cmd}");
-
-        [$exitCode, $output] = runCmd($cmd);
 
         foreach ($output as $line) {
             logLine($logPath, "  {$line}");
