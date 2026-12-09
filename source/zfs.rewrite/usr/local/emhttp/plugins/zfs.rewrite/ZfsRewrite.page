@@ -1127,7 +1127,6 @@ function zrApply(data) {
     if (data.failed) detail = zrNum(data.failed) + " <?=_('failed.')?>";
   } else if (phase === 'stopped') {
     line = "<?=_('Stopped')?>";
-    detail = "<?=_('It stays stopped until you start it.')?>";
   } else if (phase === 'paused') {
     line = "<?=_('Paused')?>";
   } else {
