@@ -741,7 +741,7 @@ function zrNum(n) {
 function zrExitReason(code) {
   if (code === undefined || code === null || code === '') return '';
   var n = parseInt(code, 10);
-  if (n === 1) return "<?=_('General I/O error')?>";
+  if (n === 1) return "<?=_('General I/O error (or file not found)')?>";
   if (n === 2) return "<?=_('Invalid Option (File Not found)')?>";
   return "<?=_('Exit')?> " + code;
 }
