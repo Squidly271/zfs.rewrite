@@ -1799,7 +1799,7 @@ function zr_status_stats(array $state, ?array $progress = null, bool $scanning =
 {
     $startHelp = 'Pool information at the start of the rewrite process.';
     $currentHelp = 'Updated every 30 seconds.';
-    $diffHelp = 'Change in free space since the run started.';
+    $diffHelp = 'Change in free space since the run started. You may see this decrease during a rewrite. Until the rewrite is completed, there are two copies of the file.';
     $bytesHelp = 'The rate averages all bytes rewritten over the time so far.';
     if ($scanning) {
         $filesRemain = is_array($progress) ? number_format((int)($progress['files_remain'] ?? 0)) : '0';
