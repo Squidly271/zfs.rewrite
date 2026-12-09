@@ -310,9 +310,9 @@ function zrApplyRoot(hold) {
 }
 
 /**
- * Report whether the selected path would abandon a saved run.
+ * Report whether the selected path would abandon a paused or stopped run.
  *
- * True when the phase is paused, stopped, or finished, a marker root is known, and the selected path is different from that root and from a path already confirmed in this page view.
+ * True when the phase is paused or stopped, a marker root is known, and the selected path is different from that root and from a path already confirmed in this page view.
  *
  * @returns boolean True when the user must confirm the path change.
  */
@@ -506,14 +506,14 @@ function zrFail(data) {
 }
 
 /**
- * Report whether a saved run is still on disk.
+ * Report whether a paused or stopped run is still on disk.
  *
- * True for a paused, stopped, or finished run. An idle page and a running rewrite are false.
+ * True for a paused or stopped run. A finished run clears without asking. An idle page and a running rewrite are false.
  *
- * @returns boolean True when a settings change would discard that run.
+ * @returns boolean True when a settings change must ask before discarding that run.
  */
 function zrHasProgress() {
-  return zrPhase === 'paused' || zrPhase === 'stopped' || zrPhase === 'finished';
+  return zrPhase === 'paused' || zrPhase === 'stopped';
 }
 
 /**
@@ -541,9 +541,9 @@ function zrUnsaved() {
 }
 
 /**
- * Ask before changed settings wipe a saved run.
+ * Ask before changed settings wipe a paused or stopped run.
  *
- * When nothing changed, or the run is not paused, stopped, or finished, done runs immediately. Confirming clears progress and then runs done. Cancelling runs onCancel when that function was passed, and otherwise leaves the form as it is.
+ * When nothing changed, done runs immediately. A finished run clears with no dialog, then done runs. A paused or stopped run asks first. Confirming clears progress and then runs done. Cancelling runs onCancel when that function was passed, and otherwise leaves the form as it is.
  *
  * @param {string} confirmText Label of the confirm button.
  * @param {function(): void} done Called when the change may continue.
@@ -551,7 +551,15 @@ function zrUnsaved() {
  * @returns void
  */
 function zrConfirmWipe(confirmText, done, onCancel) {
-  if (!zrHasProgress() || !zrSettingsChanged()) {
+  if (!zrSettingsChanged()) {
+    done();
+    return;
+  }
+  if (zrPhase === 'finished') {
+    zrAbandon(done);
+    return;
+  }
+  if (!zrHasProgress()) {
     done();
     return;
   }
@@ -574,7 +582,7 @@ function zrConfirmWipe(confirmText, done, onCancel) {
 /**
  * Save the form.
  *
- * An empty root is refused before any other dialog. Changed settings on a paused, stopped, or finished run ask first, and confirming wipes that progress. Cancelling that dialog reloads the page. A successful save shows a short dialog and remembers the saved form. A server warning replaces the path warning.
+ * An empty root is refused before any other dialog. Changed settings on a paused or stopped run ask first, and confirming wipes that progress. A finished run clears with no dialog. Cancelling the wipe dialog reloads the page. A successful save shows a short dialog and remembers the saved form. A server warning replaces the path warning.
  *
  * @returns void
  */
@@ -1312,18 +1320,30 @@ function zrApplyDefaults() {
 /**
  * Restore the built-in settings.
  *
- * A paused, stopped, or finished run asks first. Agreeing deletes the saved settings and that run, then the page loads again. Cancelling leaves the form and the run alone. Any other phase only fills the form.
+ * A paused or stopped run asks first. Agreeing deletes the saved settings and that run, then the page loads again. Cancelling leaves the form and the run alone. A finished run clears with no dialog. Any other phase only fills the form.
  *
  * @returns void
  */
 function zrDefault() {
+  if (zrPhase === 'finished') {
+    $.ajax({
+      url: zrURL,
+      type: 'POST',
+      dataType: 'json',
+      data: {csrf_token: csrf_token, action: 'defaults'}
+    }).done(function(data) {
+      if (!data.ok) { zrFail(data); return; }
+      location.reload();
+    }).fail(function() { zrFail({}); });
+    return;
+  }
   if (!zrHasProgress()) {
     zrApplyDefaults();
     return;
   }
   swal({
     title:"<?=_('Use the default settings?')?>",
-    text:"<?=_('The saved run will be cleared.')?>",
+    text:"<?=_('The paused or stopped run will be cleared.')?>",
     type:'warning',
     showCancelButton:true,
     confirmButtonText:"<?=_('Default')?>",
