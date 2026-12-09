@@ -432,7 +432,9 @@ function zr_settings_unapplied(array $posted): bool
 /**
  * Read a JSON object from a file.
  *
- * Files larger than 1 MiB are refused so a file-list snapshot is never loaded by mistake. A missing file, empty file, or non-object returns an empty array.
+ * Progress and error files can exceed 1 MiB after many failures. Read them without
+ * a size cap, matching the worker. Callers must not pass the file-list snapshot.
+ * A missing file, empty file, or non-object returns an empty array.
  *
  * @param string $path Absolute path.
  * @return array<string, mixed> Decoded object, or an empty array.
@@ -440,10 +442,6 @@ function zr_settings_unapplied(array $posted): bool
 function zr_read_json(string $path): array
 {
     if (!is_file($path)) {
-        return [];
-    }
-    $size = filesize($path);
-    if ($size === false || $size > 1048576) {
         return [];
     }
     $raw = file_get_contents($path);
