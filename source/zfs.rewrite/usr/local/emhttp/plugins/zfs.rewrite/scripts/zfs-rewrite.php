@@ -1284,9 +1284,7 @@ try {
         $state['eta_seconds'] = etaSeconds($runStartedAt, $bytePrefix, $runStartIndex, $i);
         $state['updated_at'] = nowIso();
         saveJsonFile($statePath, $state);
-        if ($i === $runStartIndex) {
-            publishStatusNow();
-        }
+        publishStatusNow($i === $runStartIndex);
 
         logLine($logPath, "[{$n}/{$total}] file={$path} size=" . formatBytes($size));
 
@@ -1322,7 +1320,6 @@ try {
         $state['last_path'] = $path;
         $state['updated_at'] = nowIso();
         saveJsonFile($statePath, $state);
-        publishStatusNow(false);
 
         if ($sleepMs > 0) {
             $left = $sleepMs;
