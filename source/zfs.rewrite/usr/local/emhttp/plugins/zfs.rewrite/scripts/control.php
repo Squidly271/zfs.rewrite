@@ -29,9 +29,16 @@ if (PHP_SAPI === 'cli') {
     if (($argv[1] ?? '') === '--array-stop') {
         $result = zr_request_stop('array');
         if (($result['ok'] ?? false) && !empty($result['running'])) {
+            $state = zr_read_json(ZR_LIVE . '/zfs-rewrite-state.json');
+            $file = (string)($state['current_file'] ?? '');
+            echo $file !== ''
+                ? 'ZFS Rewrite: waiting for ' . $file . " file to finish\n"
+                : "ZFS Rewrite: waiting for the current operation to finish\n";
+            flush();
             zr_wait_for_exit();
+        } elseif (!($result['ok'] ?? false)) {
+            fwrite(STDERR, 'ZFS Rewrite: ' . (string)($result['error'] ?? 'Could not stop the rewrite.') . "\n");
         }
-        echo json_encode($result) . "\n";
         exit(($result['ok'] ?? false) ? 0 : 1);
     }
     fwrite(STDERR, "usage: control.php --array-stop\n");
