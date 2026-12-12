@@ -25,6 +25,7 @@ const ZR_LOCK = ZR_LIVE . '/zfs-rewrite.lock';
 const ZR_PID = ZR_LIVE . '/zfsrewrite.pid';
 const ZR_PROGRESS = ZR_LIVE . '/launch.err';
 const ZR_STOP = '/tmp/zfs.rewrite.stop';
+const ZR_STOP_SAVED = ZR_BOOT_DIR . '/zfs-rewrite.stop';
 const ZR_RUN = ZR_LIVE . '/run.json';
 const ZR_POOL_CACHE = '/tmp/zfs.rewrite-pool-free.json';
 const ZR_POOL_CACHE_SECONDS = 30;
@@ -818,19 +819,133 @@ function zr_running(): array
 }
 
 /**
+ * Read one stop file.
+ *
+ * A missing file returns an empty string. The stored word user or array is returned as-is. Any other contents, including an empty file, count as user.
+ *
+ * @param string $path Stop file to read.
+ * @return string user, array, or an empty string.
+ */
+function zr_reason_in_file(string $path): string
+{
+    if (!is_file($path)) {
+        return '';
+    }
+    $reason = trim((string)@file_get_contents($path));
+    return $reason === 'user' || $reason === 'array' ? $reason : 'user';
+}
+
+/**
+ * Combine the live stop file with the copy that survives a reboot.
+ *
+ * user wins over array. A page stop is stored on the flash, so it still counts after /tmp is cleared. An array stop is live only.
+ *
+ * @param string $livePath Live stop file, normally /tmp/zfs.rewrite.stop.
+ * @param string $savedPath Flash copy of a user stop.
+ * @return string user, array, or an empty string.
+ */
+function zr_stop_reason_from(string $livePath, string $savedPath): string
+{
+    $live = zr_reason_in_file($livePath);
+    $saved = zr_reason_in_file($savedPath);
+    if ($live === 'user' || $saved === 'user') {
+        return 'user';
+    }
+    if ($live === 'array' || $saved === 'array') {
+        return 'array';
+    }
+    return '';
+}
+
+/**
  * Read why a stop was requested.
  *
- * The file is /tmp/zfs.rewrite.stop. The stored word user or array is returned as-is. Any other contents, including an empty file, count as user. A missing file returns an empty string.
+ * The live file is /tmp/zfs.rewrite.stop. A user stop is also stored at /boot/config/plugins/zfs.rewrite/zfs-rewrite.stop. user wins when either file says user.
  *
  * @return string user, array, or an empty string.
  */
 function zr_stop_reason(): string
 {
-    if (!is_file(ZR_STOP)) {
+    return zr_stop_reason_from(ZR_STOP, ZR_STOP_SAVED);
+}
+
+/**
+ * Write one stop file by renaming a temp file into place.
+ *
+ * The parent directory is created when needed. A failed write removes the temp file and leaves the previous file in place.
+ *
+ * @param string $path Destination path.
+ * @param string $reason user or array.
+ * @return bool True when the rename landed.
+ */
+function zr_write_stop_file(string $path, string $reason): bool
+{
+    $dir = dirname($path);
+    if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
+        return false;
+    }
+    $tmp = $path . '.tmp';
+    if (@file_put_contents($tmp, $reason . "\n", LOCK_EX) === false) {
+        @unlink($tmp);
+        return false;
+    }
+    if (!@rename($tmp, $path)) {
+        @unlink($tmp);
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Record a stop for the running rewrite.
+ *
+ * user is written to /tmp and to the flash. array is written to /tmp only, so a reboot can auto-resume. A failed flash write still leaves the live user stop in place.
+ *
+ * @param string $reason user or array.
+ * @return bool False when the live file could not be written, or when a user stop could not be saved on the flash.
+ */
+function zr_write_stop(string $reason): bool
+{
+    if ($reason !== 'user' && $reason !== 'array') {
+        return false;
+    }
+    if (!zr_write_stop_file(ZR_STOP, $reason)) {
+        return false;
+    }
+    if ($reason === 'user' && !zr_write_stop_file(ZR_STOP_SAVED, 'user')) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Remove the live stop file and the flash copy.
+ *
+ * @return void
+ */
+function zr_clear_stop(): void
+{
+    @unlink(ZR_STOP);
+    @unlink(ZR_STOP_SAVED);
+    @unlink(ZR_STOP . '.tmp');
+    @unlink(ZR_STOP_SAVED . '.tmp');
+}
+
+/**
+ * Decide which stop reason must remain after a launch attempt.
+ *
+ * A launch that stays up clears the stop. A launch that exits restores the previous user or array stop.
+ *
+ * @param string $prior Reason returned by zr_stop_reason() before the launch cleared the files.
+ * @param bool $stayedUp True when the rewrite pid stayed up.
+ * @return string user, array, or an empty string when the stop should stay cleared.
+ */
+function zr_stop_kept_after_launch(string $prior, bool $stayedUp): string
+{
+    if ($stayedUp) {
         return '';
     }
-    $reason = trim((string)@file_get_contents(ZR_STOP));
-    return $reason === 'user' || $reason === 'array' ? $reason : 'user';
+    return $prior === 'user' || $prior === 'array' ? $prior : '';
 }
 
 /**
@@ -871,7 +986,7 @@ function zr_request_stop(string $reason): array
     if ($reason === 'array' && zr_stop_reason() === 'user') {
         return ['ok' => true, 'running' => true, 'phase' => 'stopping'];
     }
-    if (file_put_contents(ZR_STOP, $reason . "\n", LOCK_EX) === false) {
+    if (!zr_write_stop($reason)) {
         return ['ok' => false, 'error' => 'Could not write the stop request.'];
     }
     zr_syslog($reason === 'user'
@@ -1094,7 +1209,7 @@ function zr_browse_dir(string $path): ?string
 /**
  * Start a rewrite in the background.
  *
- * The array must be Started, no rewrite may already be running, and the root must be an existing directory whose pool is not DEGRADED.
+ * The array must be Started, no rewrite may already be running, and the root must be an existing directory whose pool is online. A missing health reading also refuses the start.
  * A reset deletes saved progress and the script scans again. Otherwise the saved progress is staged into /tmp and the script continues from next_index when the root matches.
  * The process is started with setsid and nohup. This function waits up to about three seconds for the rewrite pid file to appear.
  *
@@ -1114,9 +1229,10 @@ function zr_launch(array $cfg, bool $reset): array
     if ($root === null) {
         return ['ok' => false, 'error' => 'Choose a directory under /mnt that exists.'];
     }
-    $degraded = zr_degraded_pool($root);
-    if ($degraded !== null) {
-        $message = 'Pool ' . $degraded . ' is degraded. A rewrite will not start until the pool is online.';
+    $pool = zr_pool_for_path($root);
+    $health = $pool !== '' ? zr_pool_health_cli($pool) : null;
+    if (zr_start_blocked($pool, $health)) {
+        $message = zr_pool_block_message($pool, $health);
         zr_syslog('rewrite refused: ' . $message);
         return ['ok' => false, 'error' => $message];
     }
@@ -1148,7 +1264,8 @@ function zr_launch(array $cfg, bool $reset): array
     } else {
         zr_stage_live_progress();
     }
-    @unlink(ZR_STOP);
+    $priorStop = zr_stop_reason();
+    zr_clear_stop();
     $state = $reset ? [] : zr_read_json(ZR_LIVE . '/zfs-rewrite-state.json');
     $startIndex = 0;
     if (!$reset && (($state['root'] ?? '') === $root)) {
@@ -1197,6 +1314,10 @@ function zr_launch(array $cfg, bool $reset): array
         usleep(100000);
     }
     if ($pid <= 1) {
+        $keep = zr_stop_kept_after_launch($priorStop, false);
+        if ($keep !== '') {
+            zr_write_stop($keep);
+        }
         $tail = trim(zr_tail(ZR_PROGRESS, 6, 4096));
         zr_syslog('rewrite did not stay running' . ($tail !== '' ? ': ' . $tail : ''));
         return [
@@ -1429,24 +1550,35 @@ function zr_pool_health_cli(string $pool): ?string
 }
 
 /**
- * Return the pool name when that pool is exactly DEGRADED.
+ * Report whether a rewrite must not start.
  *
- * FAULTED, OFFLINE, and every other health return null. A path that does not map to a pool also returns null. The health comes from the 30 second pool snapshot.
+ * A named pool starts only when its health is ONLINE. A missing health reading blocks the start. An empty pool name does not, because the path did not map to a pool.
  *
- * @param string $root Rewrite root used to find the pool.
- * @return string|null Pool name when it is DEGRADED, otherwise null.
+ * @param string $pool Pool name. Empty when the path did not map to a pool.
+ * @param string|null $health Health word, or null when it could not be read.
+ * @return bool True when the start must be refused.
  */
-function zr_degraded_pool(string $root): ?string
+function zr_start_blocked(string $pool, ?string $health): bool
 {
-    $pool = zr_pool_for_path($root);
-    if ($pool === '') {
-        return null;
+    return $pool !== '' && $health !== 'ONLINE';
+}
+
+/**
+ * Explain why a pool blocked a rewrite.
+ *
+ * DEGRADED keeps the existing sentence. Any other known word is shown as stored. A missing reading says the health could not be read.
+ *
+ * @param string $pool Pool name.
+ * @param string|null $health Health word, or null when it could not be read.
+ * @return string Sentence for the page and the system log.
+ */
+function zr_pool_block_message(string $pool, ?string $health): string
+{
+    if ($health === null || $health === '') {
+        return 'Pool ' . $pool . ' health could not be read. A rewrite will not start until the pool is online.';
     }
-    $snap = zr_current_pool_snapshot($pool);
-    if ($snap === null || ($snap['health'] ?? null) !== 'DEGRADED') {
-        return null;
-    }
-    return $pool;
+    $word = $health === 'DEGRADED' ? 'degraded' : $health;
+    return 'Pool ' . $pool . ' is ' . $word . '. A rewrite will not start until the pool is online.';
 }
 
 /**
@@ -1994,7 +2126,7 @@ function zr_clear_marker(): array
         return ['ok' => false, 'error' => 'A rewrite is running.'];
     }
     zr_clear_saved_progress();
-    @unlink(ZR_STOP);
+    zr_clear_stop();
     zr_publish_status();
     zr_syslog('Saved progress cleared');
     return ['ok' => true];
@@ -2013,7 +2145,7 @@ function zr_reset_settings(): array
         return ['ok' => false, 'error' => 'A rewrite is running.'];
     }
     zr_clear_saved_progress();
-    @unlink(ZR_STOP);
+    zr_clear_stop();
     @unlink(ZR_BOOT_CFG);
     zr_publish_status();
     zr_syslog('Settings reset to defaults');
@@ -2150,7 +2282,7 @@ function zr_byte_prefix(string $snapshotPath): ?array
  * stopped means the user asked to stop and the run is unfinished. paused is an unfinished run with no user stop, which resume may continue.
  * An empty $requestedRoot uses the saved root when choosing pool health. cfg_root is always the saved root, even when the request names another path.
  * When no run has started, Current Pool Allocation uses the saved path's pool. A path chosen on the form does not change that number until it is saved.
- * degraded is true only when that pool's health is exactly DEGRADED. Bytes done shows the size, then the percent in brackets, then the rate. The rate clock stops at the state's updated_at.
+ * degraded is true when the pool health is a known word other than ONLINE. A missing health reading leaves it false here. zr_launch() still refuses that reading from a live zpool query. Bytes done shows the size, then the percent in brackets, then the rate. The rate clock stops at the state's updated_at.
  * errors is every recorded failure, one path and exit code each. An older state that only kept last_error contributes that one row.
  *
  * @param string $requestedRoot Root chosen on this tab. Empty uses the saved setting for pool health.
@@ -2331,7 +2463,7 @@ function zr_status(string $requestedRoot = '', bool $refreshPool = true): array
         'cfg_root' => $cfgRoot,
         'run_pool' => $runPool,
         'pool_health' => $poolHealth,
-        'degraded' => $poolHealth === 'DEGRADED',
+        'degraded' => is_string($poolHealth) && zr_start_blocked($poolName, $poolHealth),
         'published_at' => $publishedAt,
     ];
 }

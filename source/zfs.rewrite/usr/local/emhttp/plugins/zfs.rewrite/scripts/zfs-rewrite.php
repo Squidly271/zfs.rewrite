@@ -347,11 +347,11 @@ function loadJsonFile(string $path): array
 /**
  * Write a JSON object.
  *
- * The JSON is pretty-printed. Nothing is written when the parent directory is missing. Encoding failure throws instead of writing a partial file.
+ * The JSON is pretty-printed into a temp file beside the destination, then renamed into place. A crash during the write leaves the previous file intact. Nothing is written when the parent directory is missing. Encoding or write failure throws.
  *
  * @param string $path Destination path.
  * @param array<string, mixed> $data Object to encode.
- * @throws RuntimeException When json_encode() fails.
+ * @throws RuntimeException When encoding or the rename fails.
  * @return void
  */
 function saveJsonFile(string $path, array $data): void
@@ -364,7 +364,17 @@ function saveJsonFile(string $path, array $data): void
     if (!is_dir($dir)) {
         return;
     }
-    @file_put_contents($path, $json . PHP_EOL, LOCK_EX);
+    $tmp = $path . '.tmp.' . getmypid();
+    $payload = $json . PHP_EOL;
+    $written = @file_put_contents($tmp, $payload, LOCK_EX);
+    if ($written !== strlen($payload)) {
+        @unlink($tmp);
+        throw new RuntimeException("Failed to write {$path}");
+    }
+    if (!@rename($tmp, $path)) {
+        @unlink($tmp);
+        throw new RuntimeException("Failed to write {$path}");
+    }
 }
 
 /**
@@ -1156,6 +1166,87 @@ function etaSeconds(int $startedAt, array $prefix, int $startIndex, int $fileInd
     return (int)round(($elapsed / $doneBytes) * $remainBytes);
 }
 
+/**
+ * Report whether a pool health word may start a rewrite.
+ *
+ * Only ONLINE is allowed. A missing reading is refused.
+ *
+ * @param string|null $health Health word, or null when it could not be read.
+ * @return bool True when the rewrite may start.
+ */
+function poolStartAllowed(?string $health): bool
+{
+    return $health === 'ONLINE';
+}
+
+/**
+ * Explain why a pool blocked a rewrite.
+ *
+ * The sentences match zr_pool_block_message() in common.php. DEGRADED stays lower case. Any other word is shown as stored.
+ *
+ * @param string $pool Pool name.
+ * @param string|null $health Health word, or null when it could not be read.
+ * @return string Sentence thrown to the caller.
+ */
+function poolStartRefusal(string $pool, ?string $health): string
+{
+    if ($health === null || $health === '') {
+        return 'Pool ' . $pool . ' health could not be read. A rewrite will not start until the pool is online.';
+    }
+    $word = $health === 'DEGRADED' ? 'degraded' : $health;
+    return 'Pool ' . $pool . ' is ' . $word . '. A rewrite will not start until the pool is online.';
+}
+
+/**
+ * Report whether a saved file list can continue this run.
+ *
+ * The root must match, a file list must be present, and this must not be a reset. Order, order scope, and minimum size must match the snapshot. A difference means the old list would rewrite the wrong files, so the caller scans again.
+ *
+ * @param array<string, mixed> $state Saved state object.
+ * @param array<string, mixed> $snapshot Saved file-list snapshot.
+ * @param string $realRoot Resolved rewrite root.
+ * @param bool $resetState True when this run discards saved progress.
+ * @param string $order largest or oldest.
+ * @param string $orderScope tree or folder.
+ * @param bool $autoMode True when minimum size is auto.
+ * @param int $manualMinSize Minimum size in bytes. Used only when $autoMode is false.
+ * @return bool True when the saved file list is still the right list.
+ */
+function savedListMatchesRun(
+    array $state,
+    array $snapshot,
+    string $realRoot,
+    bool $resetState,
+    string $order,
+    string $orderScope,
+    bool $autoMode,
+    int $manualMinSize
+): bool {
+    if (
+        $resetState
+        || !isset($state['root'], $state['next_index'])
+        || $state['root'] !== $realRoot
+        || !isset($snapshot['files'])
+        || !is_array($snapshot['files'])
+    ) {
+        return false;
+    }
+    $mode = $autoMode ? 'auto' : 'manual';
+    if (($snapshot['order'] ?? null) !== $order) {
+        return false;
+    }
+    if (($snapshot['order_scope'] ?? null) !== $orderScope) {
+        return false;
+    }
+    if (($snapshot['min_size_mode'] ?? null) !== $mode) {
+        return false;
+    }
+    if ($mode === 'manual' && (int)($snapshot['manual_min_size_bytes'] ?? -1) !== $manualMinSize) {
+        return false;
+    }
+    return true;
+}
+
 try {
     $realRoot = realpath($root);
     if ($realRoot === false || !is_dir($realRoot)) {
@@ -1191,8 +1282,12 @@ try {
     $rootPool = poolNameForPath($realRoot, $datasetMountpoints);
     if ($rootPool !== null) {
         $healthSnap = getPoolSnapshot($rootPool);
-        if (($healthSnap['health'] ?? null) === 'DEGRADED') {
-            throw new RuntimeException("Pool {$rootPool} is degraded. A rewrite will not start until the pool is online.");
+        $health = null;
+        if (is_array($healthSnap) && is_string($healthSnap['health'] ?? null) && $healthSnap['health'] !== '') {
+            $health = $healthSnap['health'];
+        }
+        if (!poolStartAllowed($health)) {
+            throw new RuntimeException(poolStartRefusal($rootPool, $health));
         }
     }
 
@@ -1215,12 +1310,15 @@ try {
     $state = loadJsonFile($statePath);
     $snapshot = loadJsonFile($filesSnapshotPath);
 
-    $canResume = (
-        isset($state['root'], $state['next_index']) &&
-        $state['root'] === $realRoot &&
-        isset($snapshot['files']) &&
-        is_array($snapshot['files']) &&
-        !$resetState
+    $canResume = savedListMatchesRun(
+        $state,
+        $snapshot,
+        $realRoot,
+        $resetState,
+        $order,
+        $orderScope,
+        $autoMode,
+        $manualMinSize
     );
 
     $rootDataset = classifyPathDataset($realRoot, $datasetMountpoints);
