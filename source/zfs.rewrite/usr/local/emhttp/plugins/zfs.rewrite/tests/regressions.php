@@ -104,6 +104,77 @@ try {
     file_put_contents($tmp . '/invalid.json', '{');
     check(zr_read_json($tmp . '/invalid.json') === [], 'invalid JSON remains rejected');
     check(zr_read_json($tmp . '/absent.json') === [], 'missing JSON remains empty');
+
+    $checkpoint = $tmp . '/checkpoint.json';
+    saveJsonFile($checkpoint, ['next_index' => 40, 'total' => 100]);
+    $tornTemp = $checkpoint . '.tmp.' . getmypid();
+    file_put_contents($tornTemp, '{');
+    check(loadJsonFile($checkpoint)['next_index'] === 40, 'a torn checkpoint write still reads the previous next_index');
+    unlink($tornTemp);
+    saveJsonFile($checkpoint, ['next_index' => 41, 'total' => 100]);
+    check(loadJsonFile($checkpoint)['next_index'] === 41, 'finished checkpoint write replaces the previous index');
+    check(!is_file($checkpoint . '.tmp.' . getmypid()), 'checkpoint temp file is removed after rename');
+    $saveBody = substr($worker, (int)strpos($worker, 'function saveJsonFile'), (int)strpos($worker, 'function parseSizeToBytes'));
+    check(preg_match('/file_put_contents\(\s*\$path\b/', $saveBody) !== 1, 'checkpoint write does not truncate the destination');
+    check(str_contains($saveBody, 'rename(') && !str_contains($saveBody, 'copy('), 'checkpoint write renames into place');
+
+    if (!function_exists('zr_stop_reason_from') || !function_exists('zr_stop_kept_after_launch')) {
+        check(false, 'user stop blocks auto-resume when /tmp/zfs.rewrite.stop is missing');
+        check(false, 'an array stop does not replace a saved user stop');
+        check(false, 'failed launch restores a user stop');
+    } else {
+        $liveStop = $tmp . '/live.stop';
+        $savedStop = $tmp . '/saved.stop';
+        file_put_contents($savedStop, "user\n");
+        check(zr_stop_reason_from($liveStop, $savedStop) === 'user', 'user stop blocks auto-resume when /tmp/zfs.rewrite.stop is missing');
+        file_put_contents($liveStop, "array\n");
+        check(zr_stop_reason_from($liveStop, $savedStop) === 'user', 'an array stop does not replace a saved user stop');
+        check(zr_stop_kept_after_launch('user', false) === 'user', 'failed launch restores a user stop');
+        check(zr_stop_kept_after_launch('user', true) === '', 'a running launch clears a user stop');
+        check(zr_stop_kept_after_launch('array', false) === 'array', 'failed launch restores an array stop');
+    }
+
+    if (!function_exists('zr_start_blocked') || !function_exists('poolStartAllowed') || !function_exists('zr_pool_block_message')) {
+        check(false, 'FAULTED pool is refused');
+        check(false, 'unreadable pool health is refused');
+        check(false, 'worker allows only ONLINE');
+    } else {
+        check(zr_start_blocked('tank', 'ONLINE') === false, 'ONLINE pool may start');
+        check(zr_start_blocked('tank', 'DEGRADED') === true, 'DEGRADED pool is refused');
+        check(zr_start_blocked('tank', 'FAULTED') === true, 'FAULTED pool is refused');
+        check(zr_start_blocked('tank', 'SUSPENDED') === true, 'SUSPENDED pool is refused');
+        check(zr_start_blocked('tank', null) === true, 'unreadable pool health is refused');
+        check(zr_start_blocked('', null) === false, 'a path with no pool is not blocked here');
+        check(poolStartAllowed('ONLINE') === true && poolStartAllowed('FAULTED') === false && poolStartAllowed(null) === false, 'worker allows only ONLINE');
+        foreach ([null, 'DEGRADED', 'FAULTED', 'SUSPENDED', 'OFFLINE'] as $health) {
+            check(poolStartRefusal('tank', $health) === zr_pool_block_message('tank', $health), 'worker and page use the same refusal for ' . ($health ?? 'unreadable'));
+        }
+        check(zr_pool_block_message('tank', 'DEGRADED') === 'Pool tank is degraded. A rewrite will not start until the pool is online.', 'DEGRADED refusal keeps the existing sentence');
+    }
+
+    if (!function_exists('savedListMatchesRun')) {
+        check(false, 'resume rescans when snapshot order differs from the current run');
+        check(false, 'resume rescans when manual minimum size differs');
+    } else {
+        $resumeState = ['root' => $root, 'next_index' => 10];
+        $resumeFiles = [['path' => $file, 'size' => 1]];
+        $resumeSnapshot = [
+            'order' => 'largest',
+            'order_scope' => 'tree',
+            'min_size_mode' => 'auto',
+            'manual_min_size_bytes' => null,
+            'files' => $resumeFiles,
+        ];
+        check(savedListMatchesRun($resumeState, $resumeSnapshot, $root, false, 'largest', 'tree', true, 0), 'resume keeps the file list when order and minimum size match');
+        check(!savedListMatchesRun($resumeState, $resumeSnapshot, $root, false, 'oldest', 'tree', true, 0), 'resume rescans when snapshot order differs from the current run');
+        check(!savedListMatchesRun($resumeState, $resumeSnapshot, $root, false, 'largest', 'folder', true, 0), 'resume rescans when snapshot order scope differs');
+        $manualSnapshot = $resumeSnapshot;
+        $manualSnapshot['min_size_mode'] = 'manual';
+        $manualSnapshot['manual_min_size_bytes'] = 1048576;
+        check(!savedListMatchesRun($resumeState, $manualSnapshot, $root, false, 'largest', 'tree', true, 0), 'resume rescans when minimum size mode differs');
+        check(!savedListMatchesRun($resumeState, $manualSnapshot, $root, false, 'largest', 'tree', false, 2097152), 'resume rescans when manual minimum size differs');
+        check(savedListMatchesRun($resumeState, $manualSnapshot, $root, false, 'largest', 'tree', false, 1048576), 'resume keeps the file list when the manual minimum size matches');
+    }
 } finally {
     putenv('PATH=' . $oldPath);
     removeFixture($tmp);
