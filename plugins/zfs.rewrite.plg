@@ -3,7 +3,7 @@
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
 <!ENTITY version   "2026.12.12">
-<!ENTITY md5       "9bc61004fbae314c2617f04b3d774a2a">
+<!ENTITY md5       "4b183ffa2fca708c0b1b640a595880f0">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -15,6 +15,7 @@
 - Validate saved rewrite targets and handle large progress files
 - Show the current file while waiting for an array stop
 - Use theme colors for warnings and dialogs
+- Trigger auto-resume only after the array has started
 
 ###2026.12.08
 - initial release
