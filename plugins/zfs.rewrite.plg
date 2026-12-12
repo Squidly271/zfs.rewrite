@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
-<!ENTITY version   "2026.12.08c">
-<!ENTITY md5       "f3a8ae4616e7556c9bdc01ee2afd6f57">
+<!ENTITY version   "2026.12.12">
+<!ENTITY md5       "9bc61004fbae314c2617f04b3d774a2a">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -11,6 +11,11 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="7.0.0">
 <CHANGES>
+###2026.12.12
+- Validate saved rewrite targets and handle large progress files
+- Show the current file while waiting for an array stop
+- Use theme colors for warnings and dialogs
+
 ###2026.12.08
 - initial release
 </CHANGES>
