@@ -74,7 +74,7 @@ if ($found) {
 }
 
 if (zr_running()['running']) {
-  echo "**** note - you may need to stop and resume the current run for this update to take effect ***\n";
+  echo "\nA rewrite is running and will continue on the previous version. To use this update now, stop it and then resume it.\n";
 }
 ?>
 ]]>
