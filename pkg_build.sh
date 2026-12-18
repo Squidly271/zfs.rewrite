@@ -46,7 +46,8 @@ find "$staging" -name ".claude" -type d -prune -exec rm -rf {} + 2>/dev/null || 
 chmod -R 0755 "$staging"
 
 echo "==> Building $output"
-COPYFILE_DISABLE=1 tar -C "$staging" --uid 0 --gid 0 --uname root --gname root -cJf "$output" .
+# Plain ustar with no macOS attributes, such as com.apple.quarantine.
+COPYFILE_DISABLE=1 tar -C "$staging" --format ustar --no-xattrs --no-mac-metadata --no-fflags --uid 0 --gid 0 --uname root --gname root -cJf "$output" .
 
 echo "==> Wrote $(du -h "$output" | awk '{print $1}')"
 echo "MD5: $(md5 -q "$output")"
