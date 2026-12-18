@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
-<!ENTITY version   "2026.12.18">
-<!ENTITY md5       "22929e31e1993ba1055e756c8f0b850c">
+<!ENTITY version   "2026.12.18a">
+<!ENTITY md5       "dc4e409f986e0e19772bb8b11dcef532">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -11,6 +11,9 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" support="https://github.com/&github;/issues" icon="refresh" min="7.0.0">
 <CHANGES>
+###2026.12.18a
+- Keep all temporary files in /tmp/zfs.rewrite
+
 ###2026.12.18
 - Initial Release
 </CHANGES>
@@ -19,6 +22,8 @@
 <INLINE>
 # Remove previous packages
 rm -f $(ls /boot/config/plugins/&name;/&name;*.txz 2>/dev/null &#124; grep -v '&version;')
+# Temporary files
+mkdir -p /tmp/&name;
 </INLINE>
 </FILE>
 
@@ -69,7 +74,7 @@ if ($found) {
 }
 
 if (zr_running()['running']) {
-  echo "**** note - you may need to stop and resume the current run for this update to take effect ***\n";
+  echo "\nA rewrite is running and will continue on the previous version. To use this update now, stop it and then resume it.\n";
 }
 ?>
 ]]>

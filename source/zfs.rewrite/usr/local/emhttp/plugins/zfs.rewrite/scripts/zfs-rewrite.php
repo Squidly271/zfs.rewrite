@@ -97,7 +97,7 @@ $root = trim($options['root']);
 $statePath = $options['state'] ?? $scriptDir . '/zfs-rewrite-state.json';
 $logPath = $options['log'] ?? $scriptDir . '/zfs-rewrite.log';
 $lockPath = $options['lock'] ?? $scriptDir . '/zfs-rewrite.lock';
-$stopRequestPath = '/tmp/zfs.rewrite.stop';
+$stopRequestPath = '/tmp/zfs.rewrite/zfs-rewrite.stop';
 $sleepMs = isset($options['sleep-ms']) ? (int)$options['sleep-ms'] : 0;
 $minSizeRaw = $options['min-size'] ?? 'auto';
 $order = is_string($options['order'] ?? null) ? strtolower($options['order']) : 'largest';
@@ -347,11 +347,11 @@ function loadJsonFile(string $path): array
 /**
  * Write a JSON object.
  *
- * The JSON is pretty-printed into a temp file beside the destination, then renamed into place. A crash during the write leaves the previous file intact. Nothing is written when the parent directory is missing. Encoding or write failure throws.
+ * The JSON is pretty-printed into a temp file beside the destination, then renamed into place. A crash during the write leaves the previous file intact. The parent directory is created when needed. Encoding or write failure throws.
  *
  * @param string $path Destination path.
  * @param array<string, mixed> $data Object to encode.
- * @throws RuntimeException When encoding or the rename fails.
+ * @throws RuntimeException When encoding, creating the directory, or the rename fails.
  * @return void
  */
 function saveJsonFile(string $path, array $data): void
@@ -360,10 +360,7 @@ function saveJsonFile(string $path, array $data): void
     if ($json === false) {
         throw new RuntimeException("Failed to encode JSON for {$path}");
     }
-    $dir = dirname($path);
-    if (!is_dir($dir)) {
-        return;
-    }
+    ensureParentDir($path);
     $tmp = $path . '.tmp.' . getmypid();
     $payload = $json . PHP_EOL;
     $written = @file_put_contents($tmp, $payload, LOCK_EX);
@@ -839,7 +836,7 @@ function computeAutoMinSizeForDataset(string $dataset, string $logPath, array &$
 /**
  * Publish scan progress for the page.
  *
- * The file is /tmp/zfs.rewrite.scan.json. Unless $force is true, writes are at most two per second.
+ * The file is /tmp/zfs.rewrite/scan.json. Its directory is created when needed. Unless $force is true, writes are at most two per second.
  *
  * @param int $files Eligible files found so far.
  * @param int $bytes Total size of those files.
@@ -860,7 +857,10 @@ function writeScanProgress(int $files, int $bytes, string $path, int $size, bool
     if ($payload === false) {
         return;
     }
-    @file_put_contents('/tmp/zfs.rewrite.scan.json', $payload, LOCK_EX);
+    if (!is_dir('/tmp/zfs.rewrite')) {
+        @mkdir('/tmp/zfs.rewrite', 0755, true);
+    }
+    @file_put_contents('/tmp/zfs.rewrite/scan.json', $payload, LOCK_EX);
 }
 
 /**
@@ -1378,7 +1378,7 @@ try {
         ];
         saveJsonFile($statePath, $state);
         saveRewriteErrors($statePath, []);
-        @unlink('/tmp/zfs.rewrite.scan.json');
+        @unlink('/tmp/zfs.rewrite/scan.json');
         $orderLabel = $order === 'oldest' ? 'oldest to newest' : 'largest to smallest';
         $scopeLabel = $orderScope === 'folder' ? 'individual folders' : 'entire tree';
         logLine($logPath, "Snapshot written: " . count($files) . " files ({$orderLabel}, {$scopeLabel})");

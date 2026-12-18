@@ -100,7 +100,8 @@ if (($cfg['auto_resume'] ?? 'no') !== 'yes') {
     exit(0);
 }
 
-$lock = fopen('/tmp/zfs.rewrite-resume.lock', 'c');
+zr_ensure_dir(ZR_LIVE);
+$lock = fopen(ZR_RESUME_LOCK, 'c');
 if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
     exit(0);
 }
