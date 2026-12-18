@@ -100,6 +100,7 @@ source/zfs.rewrite/usr/local/emhttp/plugins/zfs.rewrite/
   styles/zfs.rewrite.css
   event/                         Array start / stop hooks
   README.md                      Short Community Applications blurb
+tests/regressions.php            Regression checks, not packaged
 pkg_build.sh                     Build the .txz from source/
 copy_to_git.sh                   Pull live files from an Unraid host into source/
 ```

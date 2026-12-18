@@ -2,8 +2,8 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
-<!ENTITY version   "2026.12.12">
-<!ENTITY md5       "4b183ffa2fca708c0b1b640a595880f0">
+<!ENTITY version   "2026.12.18">
+<!ENTITY md5       "7f5d4643a2e56de51814bb9e9eaca482">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -11,6 +11,12 @@
 ]>
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="7.0.0">
 <CHANGES>
+###2026.12.18
+- Keep a user stop after a reboot so auto-resume does not start it again
+- Start only when the pool is online
+- Keep saved progress intact if a write is interrupted
+- Scan again when the order or minimum size has changed
+
 ###2026.12.12
 - Validate saved rewrite targets and handle large progress files
 - Show the current file while waiting for an array stop

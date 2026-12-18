@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 // Run with php tests/regressions.php [plugin-directory]. Never starts the worker.
-$plugin = $argv[1] ?? dirname(__DIR__);
+$plugin = $argv[1] ?? dirname(__DIR__) . '/source/zfs.rewrite/usr/local/emhttp/plugins/zfs.rewrite';
 require $plugin . '/include/common.php';
 $worker = file_get_contents($plugin . '/scripts/zfs-rewrite.php');
 $start = strpos($worker, 'function nowIso(): string');
