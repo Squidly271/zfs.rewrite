@@ -9,22 +9,10 @@
 <!ENTITY github    "Squidly271/zfs.rewrite">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/&github;/main/plugins/&name;.plg">
 ]>
-<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="refresh" min="7.0.0">
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" support="https://github.com/&github;/issues" icon="refresh" min="7.0.0">
 <CHANGES>
 ###2026.12.18
-- Keep a user stop after a reboot so auto-resume does not start it again
-- Start only when the pool is online
-- Keep saved progress intact if a write is interrupted
-- Scan again when the order or minimum size has changed
-
-###2026.12.12
-- Validate saved rewrite targets and handle large progress files
-- Show the current file while waiting for an array stop
-- Use theme colors for warnings and dialogs
-- Trigger auto-resume only after the array has started
-
-###2026.12.08
-- initial release
+- Initial Release
 </CHANGES>
 
 <FILE Run="/bin/bash">
