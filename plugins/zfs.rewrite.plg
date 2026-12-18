@@ -3,7 +3,7 @@
 <!ENTITY name      "zfs.rewrite">
 <!ENTITY author    "Andrew Zawadzki">
 <!ENTITY version   "2026.12.18a">
-<!ENTITY md5       "5995ad24e1640f2072883b1d0bfffe65">
+<!ENTITY md5       "dc4e409f986e0e19772bb8b11dcef532">
 <!ENTITY launch    "Tools/ZfsRewrite">
 <!ENTITY plugdir   "/usr/local/emhttp/plugins/&name;">
 <!ENTITY github    "Squidly271/zfs.rewrite">
@@ -22,6 +22,8 @@
 <INLINE>
 # Remove previous packages
 rm -f $(ls /boot/config/plugins/&name;/&name;*.txz 2>/dev/null &#124; grep -v '&version;')
+# Temporary files
+mkdir -p /tmp/&name;
 </INLINE>
 </FILE>
 
@@ -39,11 +41,6 @@ The package.
 <?php
 $_SERVER['DOCUMENT_ROOT'] = '/usr/local/emhttp';
 require '/usr/local/emhttp/plugins/zfs.rewrite/include/common.php';
-
-// Older versions kept these directly in /tmp.
-foreach (['-pool-free.json', '-byte-prefix.json', '-resume.lock', '.scan.json'] as $old) {
-  @unlink('/tmp/zfs.rewrite' . $old);
-}
 
 $found = false;
 foreach (glob('/proc/[0-9]*', GLOB_ONLYDIR) ?: [] as $dir) {
