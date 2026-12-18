@@ -97,7 +97,7 @@ $root = trim($options['root']);
 $statePath = $options['state'] ?? $scriptDir . '/zfs-rewrite-state.json';
 $logPath = $options['log'] ?? $scriptDir . '/zfs-rewrite.log';
 $lockPath = $options['lock'] ?? $scriptDir . '/zfs-rewrite.lock';
-$stopRequestPath = '/tmp/zfs.rewrite.stop';
+$stopRequestPath = '/tmp/zfs.rewrite/zfs-rewrite.stop';
 $sleepMs = isset($options['sleep-ms']) ? (int)$options['sleep-ms'] : 0;
 $minSizeRaw = $options['min-size'] ?? 'auto';
 $order = is_string($options['order'] ?? null) ? strtolower($options['order']) : 'largest';
@@ -839,7 +839,7 @@ function computeAutoMinSizeForDataset(string $dataset, string $logPath, array &$
 /**
  * Publish scan progress for the page.
  *
- * The file is /tmp/zfs.rewrite.scan.json. Unless $force is true, writes are at most two per second.
+ * The file is /tmp/zfs.rewrite/scan.json. Unless $force is true, writes are at most two per second.
  *
  * @param int $files Eligible files found so far.
  * @param int $bytes Total size of those files.
@@ -860,7 +860,7 @@ function writeScanProgress(int $files, int $bytes, string $path, int $size, bool
     if ($payload === false) {
         return;
     }
-    @file_put_contents('/tmp/zfs.rewrite.scan.json', $payload, LOCK_EX);
+    @file_put_contents('/tmp/zfs.rewrite/scan.json', $payload, LOCK_EX);
 }
 
 /**
@@ -1378,7 +1378,7 @@ try {
         ];
         saveJsonFile($statePath, $state);
         saveRewriteErrors($statePath, []);
-        @unlink('/tmp/zfs.rewrite.scan.json');
+        @unlink('/tmp/zfs.rewrite/scan.json');
         $orderLabel = $order === 'oldest' ? 'oldest to newest' : 'largest to smallest';
         $scopeLabel = $orderScope === 'folder' ? 'individual folders' : 'entire tree';
         logLine($logPath, "Snapshot written: " . count($files) . " files ({$orderLabel}, {$scopeLabel})");

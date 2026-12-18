@@ -24,10 +24,15 @@ const ZR_STATE = ZR_BOOT_DIR . '/zfs-rewrite-state.json';
 const ZR_LOCK = ZR_LIVE . '/zfs-rewrite.lock';
 const ZR_PID = ZR_LIVE . '/zfsrewrite.pid';
 const ZR_PROGRESS = ZR_LIVE . '/launch.err';
-const ZR_STOP = '/tmp/zfs.rewrite.stop';
+const ZR_STOP = ZR_LIVE . '/zfs-rewrite.stop';
+// Stop file watched by a rewrite started before 2026.12.18a.
+const ZR_STOP_OLD = '/tmp/zfs.rewrite.stop';
 const ZR_STOP_SAVED = ZR_BOOT_DIR . '/zfs-rewrite.stop';
 const ZR_RUN = ZR_LIVE . '/run.json';
-const ZR_POOL_CACHE = '/tmp/zfs.rewrite-pool-free.json';
+const ZR_SCAN = ZR_LIVE . '/scan.json';
+const ZR_RESUME_LOCK = ZR_LIVE . '/resume.lock';
+const ZR_BYTE_PREFIX = ZR_LIVE . '/byte-prefix.json';
+const ZR_POOL_CACHE = ZR_LIVE . '/pool-free.json';
 const ZR_POOL_CACHE_SECONDS = 30;
 const ZR_PUBLISH_PID = '/var/run/zfs.rewrite-publish.pid';
 const ZR_PUBLISH_SCRIPT = ZR_PLUGIN_ROOT . '/scripts/zfs-rewrite-publish.php';
@@ -840,7 +845,7 @@ function zr_reason_in_file(string $path): string
  *
  * user wins over array. A page stop is stored on the flash, so it still counts after /tmp is cleared. An array stop is live only.
  *
- * @param string $livePath Live stop file, normally /tmp/zfs.rewrite.stop.
+ * @param string $livePath Live stop file, normally /tmp/zfs.rewrite/zfs-rewrite.stop.
  * @param string $savedPath Flash copy of a user stop.
  * @return string user, array, or an empty string.
  */
@@ -860,13 +865,15 @@ function zr_stop_reason_from(string $livePath, string $savedPath): string
 /**
  * Read why a stop was requested.
  *
- * The live file is /tmp/zfs.rewrite.stop. A user stop is also stored at /boot/config/plugins/zfs.rewrite/zfs-rewrite.stop. user wins when either file says user.
+ * The live file is /tmp/zfs.rewrite/zfs-rewrite.stop. A user stop is also stored at /boot/config/plugins/zfs.rewrite/zfs-rewrite.stop. user wins when either file says user.
+ * When neither exists, a stop left by an older version in /tmp/zfs.rewrite.stop still counts.
  *
  * @return string user, array, or an empty string.
  */
 function zr_stop_reason(): string
 {
-    return zr_stop_reason_from(ZR_STOP, ZR_STOP_SAVED);
+    $reason = zr_stop_reason_from(ZR_STOP, ZR_STOP_SAVED);
+    return $reason !== '' ? $reason : zr_reason_in_file(ZR_STOP_OLD);
 }
 
 /**
@@ -900,6 +907,7 @@ function zr_write_stop_file(string $path, string $reason): bool
  * Record a stop for the running rewrite.
  *
  * user is written to /tmp and to the flash. array is written to /tmp only, so a reboot can auto-resume. A failed flash write still leaves the live user stop in place.
+ * A run started by an older version watches /tmp/zfs.rewrite.stop, so the stop is written there too. Such a run has no stop_file in run.json.
  *
  * @param string $reason user or array.
  * @return bool False when the live file could not be written, or when a user stop could not be saved on the flash.
@@ -912,6 +920,10 @@ function zr_write_stop(string $reason): bool
     if (!zr_write_stop_file(ZR_STOP, $reason)) {
         return false;
     }
+    $run = zr_read_json(ZR_RUN);
+    if ($run !== [] && !isset($run['stop_file']) && !zr_write_stop_file(ZR_STOP_OLD, $reason)) {
+        return false;
+    }
     if ($reason === 'user' && !zr_write_stop_file(ZR_STOP_SAVED, 'user')) {
         return false;
     }
@@ -919,7 +931,7 @@ function zr_write_stop(string $reason): bool
 }
 
 /**
- * Remove the live stop file and the flash copy.
+ * Remove the live stop file, the flash copy, and any stop left by an older version.
  *
  * @return void
  */
@@ -927,7 +939,9 @@ function zr_clear_stop(): void
 {
     @unlink(ZR_STOP);
     @unlink(ZR_STOP_SAVED);
+    @unlink(ZR_STOP_OLD);
     @unlink(ZR_STOP . '.tmp');
+    @unlink(ZR_STOP_OLD . '.tmp');
     @unlink(ZR_STOP_SAVED . '.tmp');
 }
 
@@ -1281,6 +1295,7 @@ function zr_launch(array $cfg, bool $reset): array
         'order' => $order,
         'order_scope' => $scope,
         'reset' => $reset,
+        'stop_file' => ZR_STOP,
     ];
     file_put_contents(ZR_RUN, json_encode($run, JSON_UNESCAPED_SLASHES) . "\n", LOCK_EX);
     file_put_contents(ZR_PROGRESS, '');
@@ -1825,7 +1840,7 @@ function zr_pool_rows(): array
 /**
  * Return pool numbers from the on-disk cache.
  *
- * The file is /tmp/zfs.rewrite-pool-free.json. It must be for this pool and must contain free, allocated, size, frag, health, and a timestamp.
+ * The file is /tmp/zfs.rewrite/pool-free.json. It must be for this pool and must contain free, allocated, size, frag, health, and a timestamp.
  * When $freshOnly is true, a timestamp of 30 seconds or older is rejected.
  *
  * @param string $pool Pool name the cache must match.
@@ -1889,7 +1904,7 @@ function zr_current_pool_snapshot(string $pool, bool $refresh = true): ?array
         return $snap;
     }
     $tmp = ZR_POOL_CACHE . '.' . getmypid();
-    if (file_put_contents($tmp, $payload) === false) {
+    if (!zr_ensure_dir(ZR_LIVE) || file_put_contents($tmp, $payload) === false) {
         return $snap;
     }
     $saved = zr_saved_pool_snapshot($pool, true);
@@ -2230,7 +2245,7 @@ function zr_files_snapshot_path(string $statePath): string
  * Return cumulative file sizes for the file-list snapshot.
  *
  * Index 0 is 0. Index n is the total size of the first n files, so a next_index selects bytes done and bytes remaining.
- * The result is cached in /tmp/zfs.rewrite-byte-prefix.json and reused until the snapshot path, mtime, or size changes.
+ * The result is cached in /tmp/zfs.rewrite/byte-prefix.json and reused until the snapshot path, mtime, or size changes.
  *
  * @param string $snapshotPath Path of the .files.json snapshot.
  * @return list<int>|null The prefix, or null when the snapshot is missing or has no files array.
@@ -2245,7 +2260,7 @@ function zr_byte_prefix(string $snapshotPath): ?array
     if ($mtime === false || $bytesOnDisk === false) {
         return null;
     }
-    $cache = '/tmp/zfs.rewrite-byte-prefix.json';
+    $cache = ZR_BYTE_PREFIX;
     if (is_file($cache)) {
         $saved = json_decode((string)file_get_contents($cache), true);
         if (is_array($saved) && ($saved['path'] ?? '') === $snapshotPath && ($saved['mtime'] ?? null) === $mtime && ($saved['size'] ?? null) === $bytesOnDisk && isset($saved['prefix']) && is_array($saved['prefix'])) {
@@ -2266,7 +2281,7 @@ function zr_byte_prefix(string $snapshotPath): ?array
         $prefix[] = $sum;
     }
     $payload = json_encode(['path' => $snapshotPath, 'mtime' => $mtime, 'size' => $bytesOnDisk, 'prefix' => $prefix]);
-    if ($payload !== false) {
+    if ($payload !== false && zr_ensure_dir(ZR_LIVE)) {
         $tmp = $cache . '.' . getmypid();
         if (file_put_contents($tmp, $payload) !== false) {
             rename($tmp, $cache);
@@ -2379,7 +2394,7 @@ function zr_status(string $requestedRoot = '', bool $refreshPool = true): array
     }
 
     if ($phase === 'scanning') {
-        $scanRaw = @file_get_contents('/tmp/zfs.rewrite.scan.json');
+        $scanRaw = @file_get_contents(ZR_SCAN);
         $scan = is_string($scanRaw) ? json_decode($scanRaw, true) : null;
         $progress = [
             'files_remain' => is_array($scan) ? (int)($scan['files'] ?? 0) : 0,
