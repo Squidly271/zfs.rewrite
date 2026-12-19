@@ -112,16 +112,18 @@ function zr_read_cfg(): array
  * Create a directory when it is missing.
  *
  * The mode is 0775. A directory that already exists counts as success.
+ * ZR_LIVE is in /tmp, where any local process can create it first, so it must be a real directory owned by root.
  *
  * @param string $dir Absolute directory path.
- * @return bool True when the directory exists afterwards.
+ * @return bool True when the directory exists afterwards and is safe to use.
  */
 function zr_ensure_dir(string $dir): bool
 {
-    if (is_dir($dir)) {
-        return true;
+    if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+        return false;
     }
-    return mkdir($dir, 0775, true) || is_dir($dir);
+    clearstatcache(true, $dir);
+    return $dir !== ZR_LIVE || (!is_link($dir) && fileowner($dir) === 0);
 }
 
 /**
@@ -891,8 +893,13 @@ function zr_write_stop_file(string $path, string $reason): bool
     if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
         return false;
     }
-    $tmp = $path . '.tmp';
-    if (@file_put_contents($tmp, $reason . "\n", LOCK_EX) === false) {
+    // A fixed temp name in /tmp could already be a symlink. tempnam() creates a new file.
+    // It falls back to another directory when $dir is not writable, and that rename would not be atomic.
+    $tmp = @tempnam($dir, 'zfs-rewrite-stop-');
+    if ($tmp === false) {
+        return false;
+    }
+    if (dirname($tmp) !== $dir || @file_put_contents($tmp, $reason . "\n", LOCK_EX) === false) {
         @unlink($tmp);
         return false;
     }
@@ -1271,7 +1278,7 @@ function zr_launch(array $cfg, bool $reset): array
         return ['ok' => false, 'error' => 'Choose the entire tree, or individual folders.'];
     }
     if (!zr_ensure_dir(ZR_LIVE)) {
-        return ['ok' => false, 'error' => 'Could not create /tmp/zfs.rewrite.'];
+        return ['ok' => false, 'error' => 'Could not create /tmp/zfs.rewrite, or it is not owned by root.'];
     }
     if ($reset) {
         zr_clear_saved_progress();
